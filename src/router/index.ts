@@ -1,0 +1,22 @@
+import { createRouter, createWebHistory } from 'vue-router'
+import { useAuthStore } from '../stores/auth'
+
+const router = createRouter({
+  history: createWebHistory(),
+  routes: [
+    { path: '/', redirect: '/monitor' },
+    { path: '/login', name: 'login', component: () => import('../views/LoginView.vue') },
+    { path: '/monitor', name: 'monitor', component: () => import('../views/MonitorView.vue'), meta: { requiresAuth: true } },
+    { path: '/:pathMatch(.*)*', redirect: '/monitor' },
+  ],
+})
+
+router.beforeEach(async (to) => {
+  const auth = useAuthStore()
+  if (!auth.checked) await auth.fetchMe()
+  if (to.meta.requiresAuth && !auth.authenticated) return { path: '/login' }
+  if (to.path === '/login' && auth.authenticated) return { path: '/monitor' }
+  return true
+})
+
+export default router

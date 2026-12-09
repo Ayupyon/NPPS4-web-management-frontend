@@ -1,0 +1,106 @@
+export class ApiError extends Error {
+  status: number
+  retryAfter: number | null
+  constructor(message: string, status: number, retryAfter: number | null = null) {
+    super(message)
+    this.status = status
+    this.retryAfter = retryAfter
+  }
+}
+
+type UnauthorizedHandler = () => void
+let onUnauthorized: UnauthorizedHandler | null = null
+export function setUnauthorizedHandler(h: UnauthorizedHandler) {
+  onUnauthorized = h
+}
+
+const MUTATING = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
+
+function friendly(status: number, detail: string, retryAfter: number | null): string {
+  if (status === 429) return `登录尝试过多，请${retryAfter ? ` ${retryAfter} 秒后` : '稍后'}再试`
+  if (status === 503) return '服务端尚未配置管理员密码（请运行 scripts/set_admin_password.py）'
+  if (status === 401) return detail === 'Invalid password' ? '密码错误' : '未登录或会话已过期'
+  return detail || `请求失败 (${status})`
+}
+
+export async function request<T>(
+  path: string,
+  opts: { method?: string; body?: unknown; skipAuthRedirect?: boolean } = {},
+): Promise<T> {
+  const method = (opts.method ?? 'GET').toUpperCase()
+  const headers: Record<string, string> = { Accept: 'application/json' }
+  if (MUTATING.has(method)) headers['X-Requested-With'] = 'XMLHttpRequest'
+  let body: string | undefined
+  if (opts.body !== undefined) {
+    headers['Content-Type'] = 'application/json'
+    body = JSON.stringify(opts.body)
+  }
+  let resp: Response
+  try {
+    resp = await fetch(path, { method, headers, body, credentials: 'include' })
+  } catch {
+    throw new ApiError('无法连接到管理 API，请确认服务已启动', 0)
+  }
+  if (!resp.ok) {
+    let detail = ''
+    try {
+      const j = await resp.json()
+      detail = typeof j.detail === 'string' ? j.detail : JSON.stringify(j.detail ?? '')
+    } catch {
+      /* ignore */
+    }
+    const ra = resp.headers.get('Retry-After')
+    const retryAfter = ra ? Number(ra) || null : null
+    if (resp.status === 401 && !opts.skipAuthRedirect && onUnauthorized) onUnauthorized()
+    throw new ApiError(friendly(resp.status, detail, retryAfter), resp.status, retryAfter)
+  }
+  return (await resp.json()) as T
+}
+
+export async function downloadCsv(path: string, fallbackName: string): Promise<void> {
+  let resp: Response
+  try {
+    resp = await fetch(path, { credentials: 'include' })
+  } catch {
+    throw new ApiError('无法连接到管理 API，请确认服务已启动', 0)
+  }
+  if (!resp.ok) {
+    let detail = ''
+    try {
+      const j = await resp.json()
+      detail = typeof j.detail === 'string' ? j.detail : JSON.stringify(j.detail ?? '')
+    } catch {
+      /* ignore */
+    }
+    if (resp.status === 401 && onUnauthorized) onUnauthorized()
+    throw new ApiError(friendly(resp.status, detail, null), resp.status)
+  }
+  const blob = await resp.blob()
+  const cd = resp.headers.get('Content-Disposition') ?? ''
+  const star = /filename\*=UTF-8''([^;]+)/i.exec(cd)
+  const plain = /filename="?([^";]+)"?/i.exec(cd)
+  let name = fallbackName
+  try {
+    if (star) name = decodeURIComponent(star[1])
+    else if (plain) name = plain[1]
+  } catch {
+    name = plain ? plain[1] : fallbackName
+  }
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = name
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+export function buildQuery(params: Record<string, string | number | undefined | null>): string {
+  const q = new URLSearchParams()
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null && v !== '') q.set(k, String(v))
+  }
+  const s = q.toString()
+  return s ? `?${s}` : ''
+}

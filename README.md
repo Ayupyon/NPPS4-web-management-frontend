@@ -1,0 +1,190 @@
+# NPPS4 Web 管理后台（web-management）
+
+NPPS4 Web 管理后台是基于 Vue 3 + Vite + TypeScript 构建的管理前端，对接独立的 NPPS4 Admin API（默认端口 `51377`），提供管理员登录、实时在线人数监测、日活（DAU）趋势分析与 CSV 导出功能，并预留了未来低代码活动编辑器的扩展入口。
+
+---
+
+## 1. 功能特性
+
+- **管理员认证与会话管理**（`src/views/LoginView.vue`、`src/stores/auth.ts`、`src/router/index.ts`）
+  - 管理员密码登录，基于 HttpOnly Cookie（`npps4_admin_session`）维持会话，变更请求自动附带 `X-Requested-With: XMLHttpRequest` CSRF 请求头。
+  - 路由前置守卫自动校验 `/api/v1/auth/me`；接口返回 `401` 时自动清理状态并跳转 `/login`；针对 `429`（登录限流与 `Retry-After`）与 `503`（未配置管理员密码）提供中文友好提示。
+- **顶部状态栏与全局控制**（`src/views/MonitorView.vue`）
+  - 实时显示采集健康状态徽章（`采集正常` / `采集异常`）。
+  - 提供 `自动刷新(5s)` 开关（页面处于后台 `document.hidden` 时自动暂停轮询，切回前台时立即恢复并刷新）。
+  - 支持点击 `立即采样` 触发后端即时采样，并同步刷新概览与图表；支持 `退出登录`。
+- **概览 KPI 卡片**（`src/components/OverviewCards.vue`）
+  - **当前活跃在线**：展示 60 秒窗口去重在线人数、最近采样时间及断采告警。
+  - **今日实时日活（DAU）**：展示今日 DAU、较昨日增减数值与百分比标签，以及当日数据不完整提示。
+  - **监测以来在线峰值**：展示历史最高在线人数与首次达峰时间。
+  - **监测以来最高日活**：展示历史最高 DAU、达峰日期与日活统计起始日。
+- **实时在线人数图表**（`src/components/OnlineChart.vue`）
+  - 支持 `1小时`、`24小时`、`7天`、`30天`、`全部`、`自定义`（本地日期时间选择）时间范围切换。
+  - 每 5 秒自动刷新，采用 ECharts `replaceMerge: ['series']` 更新曲线并保留用户当前的 `dataZoom`（滚轮缩放与底部滑块）视图范围；仅在切换查询范围时重置缩放。
+  - 触发后端降采样（`downsampled = true`）时，主线展示桶内最大值以保留峰值尖刺，同时以绿色虚线展示桶内最小值；区间数据不完整时显示失败次数与断采间隙告警。
+- **日活（DAU）趋势与明细表**（`src/components/DauChart.vue`）
+  - 支持 `7天`、`30天`、`90天`、`自定义`（内置最长 366 天跨度校验）。
+  - 双 Y 轴图表：左轴为日活 DAU 柱状图，右轴为日内峰值在线平滑折线；不完整日以虚线描边柱和黄色空心圆点标识。
+  - 支持展开/收起每日明细表格（不完整行高亮显示），并显示当前统计时区偏移。
+- **鉴权 CSV 导出**（`src/api/client.ts`）
+  - 通过 `fetch(..., { credentials: 'include' })` 请求 `/monitor/export/online.csv` 与 `/monitor/export/dau.csv`，解析 `Content-Disposition` 文件名后以 `Blob` 触发浏览器下载，避免直接新开链接带来的鉴权或错误页问题。
+
+---
+
+## 2. 技术栈与视觉主题
+
+### 2.1 技术栈
+
+| 类别 | 技术选型 | 版本（`package.json`） |
+| --- | --- | --- |
+| 框架 | Vue 3 | `^3.5.13` |
+| 构建工具 | Vite + `@vitejs/plugin-vue` | `^6.0.0` / `^5.2.1` |
+| 语言与类型检查 | TypeScript + `vue-tsc` | `~5.6.3` / `^2.1.10` |
+| 状态管理 | Pinia | `^2.2.6` |
+| 路由 | Vue Router | `^4.5.0` |
+| UI 样式 | Bulma（纯 CSS） | `^1.0.2` |
+| 图表库 | ECharts（按需引入） | `^5.5.1` |
+
+ECharts 在 `src/components/echarts-setup.ts` 中按需注册 `BarChart`、`LineChart`、`GridComponent`、`LegendComponent`、`TooltipComponent`、`MarkPointComponent`、`DataZoomComponent` 与 `CanvasRenderer`。
+
+### 2.2 主题配色（`src/styles/theme.css`）
+
+界面配色灵感源自 `card.ganbaru.by`（Smile / Pure / Cool 三属性主题色搭配暖奶油底色）：
+
+| CSS 变量 | 色值 | 用途 |
+| --- | --- | --- |
+| `--smile` / `--smile-soft` | `#ff4f9a` / `#ffe3f0` | 主品牌强调色、DAU 柱状图、Active 标签 |
+| `--pure` / `--pure-soft` | `#1fbf75` / `#dcf7ea` | 采集正常状态、今日 DAU 卡片、降采样最小值虚线 |
+| `--cool` / `--cool-soft` | `#2d9cf0` / `#deefff` | 实时在线折线、日内峰值折线、在线峰值卡片 |
+| `--brand` | `#ff6699` | 品牌辅助色（最高日活卡片使用 `#b36bff`） |
+| `--cream` / `--card-bg` | `#fff9f3` / `#ffffff` | 页面暖白底色与卡片背景 |
+| `--ink` / `--ink-soft` | `#2b2d42` / `#6b7089` | 主文本与次级文本 |
+| `--border` | `#f1e4e0` | 卡片边框与图表网格分割线 |
+
+同时通过 `--bulma-primary-*`（`335deg`）、`--bulma-link-*`（`205deg`）、`--bulma-success-*`（`154deg`）覆盖 Bulma 默认色板。
+
+---
+
+## 3. 目录结构
+
+```text
+web-management/
+├── index.html
+├── package.json
+├── tsconfig.json
+├── vite.config.ts
+└── src/
+    ├── App.vue
+    ├── env.d.ts
+    ├── main.ts
+    ├── utils.ts
+    ├── api/
+    │   ├── client.ts             # fetch 封装、CSRF 头注入、错误处理与 Blob CSV 下载
+    │   └── monitor.ts            # 监测接口类型定义与请求函数
+    ├── components/
+    │   ├── DauChart.vue          # DAU 双轴趋势图、明细表与导出
+    │   ├── OnlineChart.vue       # 实时在线曲线、缩放保持与导出
+    │   ├── OverviewCards.vue     # 顶部 4 张 KPI 概览卡片
+    │   └── echarts-setup.ts      # ECharts 按需注册与调色板常量
+    ├── router/
+    │   └── index.ts              # 路由表与登录守卫
+    ├── stores/
+    │   └── auth.ts               # 管理员认证状态与 401 全局拦截
+    ├── styles/
+    │   └── theme.css             # 主题 CSS 变量与卡片/登录页样式
+    └── views/
+        ├── LoginView.vue         # 管理员登录页
+        └── MonitorView.vue       # 监测主工作台与顶部导航栏
+```
+
+---
+
+## 4. 本地开发指南
+
+### 4.1 安装依赖
+
+```bash
+npm install
+```
+
+> 提示：本项目依赖均为纯 JS/TS/CSS 包。如果在部分环境下执行 `npm install` 时因 `node-gyp` 或 postinstall 脚本卡住，可使用以下命令跳过安装脚本：
+> ```bash
+> npm install --ignore-scripts
+> ```
+
+### 4.2 API 代理配置
+
+`vite.config.ts` 默认在 `5173` 端口启动开发服务器，并将所有 `/api` 请求代理到 `http://127.0.0.1:51377`。如需指向其他后端地址，可通过环境变量 `VITE_API_TARGET` 指定：
+
+```bash
+VITE_API_TARGET=http://127.0.0.1:51377 npm run dev
+```
+
+### 4.3 常用脚本
+
+```bash
+# 启动开发服务器（http://localhost:5173）
+npm run dev
+
+# 类型检查并构建生产包（输出至 dist/）
+npm run build
+
+# 本地预览生产构建产物
+npm run preview
+```
+
+---
+
+## 5. 生产环境部署指南
+
+1. **构建静态资源**：
+   ```bash
+   npm run build
+   ```
+   构建产物位于 `dist/` 目录。
+
+2. **配置 Nginx 反向代理（推荐同源 + HTTPS）**：
+   将静态资源与 `/api/` 统一托管在同一域名下，可避免跨域配置，并支持 `History` 路由回退：
+
+   ```nginx
+   server {
+       listen 443 ssl http2;
+       server_name admin.example.com;
+
+       ssl_certificate     /path/to/fullchain.pem;
+       ssl_certificate_key /path/to/privkey.pem;
+
+       root /path/to/web-management/dist;
+       index index.html;
+
+       location / {
+           try_files $uri $uri/ /index.html;
+       }
+
+       location /api/ {
+           proxy_pass http://127.0.0.1:51377;
+           proxy_set_header Host $host;
+           proxy_set_header X-Real-IP $remote_addr;
+           proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+           proxy_set_header X-Forwarded-Proto $scheme;
+       }
+   }
+   ```
+
+3. **开启 HTTPS Cookie 安全标记**：
+   通过 HTTPS 对外提供服务时，请同步在服务端 `config.toml` 的 `[admin_api]` 节中开启：
+   ```toml
+   [admin_api]
+   cookie_secure = true
+   ```
+
+---
+
+## 6. 路线图与扩展说明（活动编辑器预留）
+
+当前导航栏（`src/views/MonitorView.vue`）已预留 `活动编辑器 · 敬请期待` 占位标签。后续接入低代码活动编辑器模块时，建议按以下方式扩展：
+
+1. **路由与权限**：在 `src/router/index.ts` 中新增路由（例如 `/events`），并设置 `meta: { requiresAuth: true }` 以复用登录守卫。
+2. **导航布局复用**：将 `MonitorView.vue` 中的顶部导航栏抽离为公共布局组件，在监测工作台与活动编辑器之间通过 `<router-link>` 切换。
+3. **接口封装**：在 `src/api/` 下新增活动编辑器 API 模块，统一调用 `src/api/client.ts` 中的 `request()`（会自动携带 `credentials: 'include'`，并在 `POST` / `PUT` / `PATCH` / `DELETE` 请求上自动注入 `X-Requested-With: XMLHttpRequest`）。
+4. **样式一致性**：沿用 `Bulma` 栅格与 `src/styles/theme.css` 中的 `.panel-card` 及 `--smile` / `--pure` / `--cool` / `--cream` 变量体系。

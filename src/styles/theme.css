@@ -1,0 +1,52 @@
+:root {
+  --smile: #ff4f9a;
+  --smile-soft: #ffe3f0;
+  --pure: #1fbf75;
+  --pure-soft: #dcf7ea;
+  --cool: #2d9cf0;
+  --cool-soft: #deefff;
+  --brand: #ff6699;
+  --cream: #fff9f3;
+  --card-bg: #ffffff;
+  --ink: #2b2d42;
+  --ink-soft: #6b7089;
+  --border: #f1e4e0;
+  --shadow: 0 2px 4px rgba(255, 102, 153, 0.06), 0 8px 24px rgba(43, 45, 66, 0.06);
+  --bulma-primary-h: 335deg;
+  --bulma-primary-s: 100%;
+  --bulma-primary-l: 65%;
+  --bulma-link-h: 205deg;
+  --bulma-link-s: 86%;
+  --bulma-link-l: 55%;
+  --bulma-success-h: 154deg;
+  --bulma-success-s: 72%;
+  --bulma-success-l: 43%;
+}
+html, body { background: var(--cream); color: var(--ink); }
+body { font-family: -apple-system, 'PingFang SC', 'Microsoft YaHei', 'Segoe UI', sans-serif; }
+.navbar.app-nav { border-bottom: 3px solid transparent; border-image: linear-gradient(90deg, var(--smile), var(--pure), var(--cool)) 1; box-shadow: var(--shadow); }
+.brand-title { font-weight: 800; color: var(--smile); letter-spacing: .5px; }
+.panel-card { background: var(--card-bg); border: 1px solid var(--border); border-radius: 16px; box-shadow: var(--shadow); padding: 1.25rem; }
+.panel-card .panel-title { font-weight: 700; font-size: 1.1rem; margin-bottom: .75rem; }
+.kpi { position: relative; overflow: hidden; height: 100%; }
+.kpi::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 5px; background: var(--accent, var(--smile)); }
+.kpi .kpi-label { color: var(--ink-soft); font-size: .85rem; }
+.kpi .kpi-value { font-size: 2.1rem; font-weight: 800; line-height: 1.2; color: var(--accent, var(--smile)); }
+.kpi .kpi-sub { color: var(--ink-soft); font-size: .8rem; margin-top: .25rem; }
+.kpi.smile { --accent: var(--smile); }
+.kpi.pure { --accent: var(--pure); }
+.kpi.cool { --accent: var(--cool); }
+.kpi.brand { --accent: #b36bff; }
+.health-pill { display: inline-flex; align-items: center; gap: .4rem; border-radius: 999px; padding: .15rem .75rem; font-size: .8rem; font-weight: 600; }
+.health-pill .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+.health-pill.ok { color: #138a54; background: var(--pure-soft); }
+.health-pill.bad { color: #d6336c; background: var(--smile-soft); }
+.chart-box { width: 100%; height: 340px; }
+.range-tabs .button.is-active { background: var(--smile); border-color: var(--smile); color: #fff; }
+.login-wrap { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 1rem; background: radial-gradient(circle at 20% 10%, var(--smile-soft), transparent 40%), radial-gradient(circle at 90% 90%, var(--cool-soft), transparent 40%), var(--cream); }
+.login-card { width: 100%; max-width: 400px; background: #fff; border-radius: 18px; overflow: hidden; box-shadow: var(--shadow); border: 1px solid var(--border); }
+.login-card .login-head { padding: 1.5rem; color: #fff; background: linear-gradient(120deg, var(--smile), #ff8fb8 55%, var(--cool)); }
+.login-card .login-body { padding: 1.5rem; }
+.small-table { max-height: 260px; overflow: auto; }
+.small-table table { font-size: .85rem; }
+tr.partial-row td { background: #fff6e0; }
