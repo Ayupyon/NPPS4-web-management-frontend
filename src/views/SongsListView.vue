@@ -178,7 +178,7 @@ function onDeleteChanged(p: { kind: 'disabled' | 'deleted'; trackId: number; com
   void load()
 }
 function onRotationsSaved(p: { commitSha: string }) {
-  showNotice('success', `B-Side 轮换已保存并提交到 GitHub（${p.commitSha.slice(0, 8)}）。`)
+  showNotice('success', `日替曲目轮换已保存并提交到 GitHub（${p.commitSha.slice(0, 8)}）。`)
 }
 
 function sortedDiffs(it: SongListItem) {
@@ -250,7 +250,7 @@ onBeforeUnmount(() => {
         <button v-if="hasFilters" class="button is-small is-light" @click="resetFilters">清除筛选</button>
 
         <div class="ml-auto is-flex" style="gap: 0.5rem">
-          <button class="button is-small is-light" @click="showRotations = true">B-Side 轮换管理</button>
+          <button class="button is-small is-light" @click="showRotations = true">日替曲目轮换管理</button>
           <button class="button is-small is-primary" @click="router.push('/songs/new')">＋ 新增自制曲</button>
         </div>
       </div>

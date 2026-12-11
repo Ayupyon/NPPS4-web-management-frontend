@@ -280,9 +280,29 @@ export interface RotationRow {
   base_date: string
 }
 
+/** A selectable special (`special_live_m`) entry from the installed local `live.db_`. */
+export interface SpecialEntry {
+  live_difficulty_id: number
+  live_track_id: number
+  name: string | null
+  name_en: string | null
+  difficulty: number
+  stage_level: number
+  ac_flag: number | null
+  disabled: boolean
+}
+
 export interface RotationsResponse {
   base_commit_sha: string | null
   rotations: RotationRow[]
+  /** Sorted by `live_track_id`, `difficulty`. Empty when no local `live.db_` is installed. */
+  special_entries: SpecialEntry[]
+  /** `gameplay.game_day_offset_minutes`; same offset the server uses for the daily rotation. */
+  game_day_offset_minutes: number
+  /** `util.get_days_since_unix()`: the server's current game day (days since epoch, offset applied). */
+  current_game_day: number
+  /** Server time in Unix seconds, sampled together with `current_game_day`. */
+  server_timestamp: number
 }
 
 export interface RotationsUpdateRequest {
