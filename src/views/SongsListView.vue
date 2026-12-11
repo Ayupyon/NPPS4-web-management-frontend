@@ -312,8 +312,8 @@ onBeforeUnmount(() => {
               </td>
               <td>
                 <div class="is-flex is-flex-wrap-wrap" style="gap: 0.25rem">
-                  <span v-if="it.has_normal" class="tag is-success is-light">Hits</span>
-                  <span v-if="it.has_special" class="tag is-link is-light">B-Side</span>
+                  <span v-if="it.has_normal" class="tag is-success is-light">常规曲</span>
+                  <span v-if="it.has_special" class="tag is-link is-light">特别曲</span>
                   <span v-if="it.in_rotation" class="tag is-warning is-light">轮换</span>
                 </div>
               </td>

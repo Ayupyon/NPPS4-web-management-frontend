@@ -15,7 +15,7 @@ function onFlag(e: EditEntry, key: FlagKey, ev: Event) {
 <template>
   <div class="entry-card">
     <div class="is-flex is-align-items-center is-flex-wrap-wrap" style="gap: 0.5rem">
-      <strong>{{ entry.mode === 'normal' ? 'Hits（normal）' : 'B-Side（special）' }}</strong>
+      <strong>{{ entry.mode === 'normal' ? '常规曲（normal）' : '特别曲（special）' }}</strong>
       <span v-if="entry.live_difficulty_id && !entry._new" class="tag is-light">ID {{ entry.live_difficulty_id }}</span>
       <span v-else-if="entry._new" class="tag is-primary is-light">新</span>
       <label class="checkbox is-size-7"><input v-model="entry.enabled" type="checkbox" /> 启用</label>

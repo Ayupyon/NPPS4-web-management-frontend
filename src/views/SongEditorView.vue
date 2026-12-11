@@ -186,7 +186,7 @@ function takeBaseline() {
 }
 
 function entryText(e: { mode: string; live_difficulty_id: number | null }): string {
-  return `${e.mode === 'normal' ? 'Hits' : e.mode === 'special' ? 'B-Side' : e.mode}${e.live_difficulty_id ? '#' + e.live_difficulty_id : ''}`
+  return `${e.mode === 'normal' ? '常规曲' : e.mode === 'special' ? '特别曲' : e.mode}${e.live_difficulty_id ? '#' + e.live_difficulty_id : ''}`
 }
 
 function labelPath(p: string): string {
@@ -647,7 +647,7 @@ function preflight(): string[] {
     if (badInts.length) p.push(`${name}：${badInts.join(', ')} 必须是整数`)
     if (isOfficial.value && s._new && !(Number(s.live_setting_id) > 0)) p.push(`${name}：官方曲目新增难度必须填写 live_setting_id`)
     for (const e of s.entries) {
-      const mode = e.mode === 'normal' ? 'Hits' : 'B-Side'
+      const mode = e.mode === 'normal' ? '常规曲' : '特别曲'
       if (isOfficial.value && e._new && !(Number(e.live_difficulty_id) > 0)) p.push(`${name} ${mode}：官方曲目新增条目必须填写 live_difficulty_id`)
       if (!Number.isInteger(e.capital_value)) p.push(`${name} ${mode}：capital_value 必须是整数`)
     }
@@ -655,7 +655,7 @@ function preflight(): string[] {
     if (!s.notes_setting_asset || (s.live_setting_id === null && !ui?.chartDirty)) p.push(`${name}：请上传谱面 JSON`)
     if (ui?.result && !ui.result.valid && (ui.chartDirty || ui.result.errors.length)) p.push(`${name}：谱面校验未通过`)
     if (ui?.validating) p.push(`${name}：谱面仍在校验中，请稍候`)
-    if (!s.entries.length) p.push(`${name}：请至少启用 Hits 或 B-Side 其中一种模式`)
+    if (!s.entries.length) p.push(`${name}：请至少启用常规曲或特别曲其中一种模式`)
   }
   return p
 }

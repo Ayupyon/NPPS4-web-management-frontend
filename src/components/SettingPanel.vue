@@ -27,8 +27,8 @@ const emit = defineEmits<{
 const coverBroken = ref(false)
 watch(() => props.coverSrc, () => (coverBroken.value = false))
 
-const hits = computed(() => props.setting.entries.filter((e) => e.mode === 'normal'))
-const bsides = computed(() => props.setting.entries.filter((e) => e.mode === 'special'))
+const normalEntries = computed(() => props.setting.entries.filter((e) => e.mode === 'normal'))
+const specialEntries = computed(() => props.setting.entries.filter((e) => e.mode === 'special'))
 const reusable = computed(() => props.siblings.filter((s) => s._uid !== props.setting._uid && s.live_icon_asset))
 
 const stats = computed(() => props.ui.result?.stats ?? null)
@@ -50,7 +50,7 @@ function addEntry(mode: EntryMode) {
 }
 function removeEntry(e: EditEntry) {
   const warn = e.live_difficulty_id && !e._new ? `\n该条目已存在（difficulty ID ${e.live_difficulty_id}），移除后玩家的相关进度可能失效；通常更推荐仅关闭其「启用」开关。` : ''
-  if (!window.confirm(`确认移除这个 ${e.mode === 'normal' ? 'Hits' : 'B-Side'} 条目？${warn}`)) return
+  if (!window.confirm(`确认移除这个 ${e.mode === 'normal' ? '常规曲' : '特别曲'} 条目？${warn}`)) return
   const idx = props.setting.entries.indexOf(e)
   if (idx >= 0) props.setting.entries.splice(idx, 1)
 }
@@ -202,7 +202,7 @@ function onReuse(ev: Event) {
     <div class="columns is-variable is-3">
       <div class="column is-6">
         <EntryEditor
-          v-for="e in hits"
+          v-for="e in normalEntries"
           :key="e._uid"
           :entry="e"
           :templates="templates"
@@ -210,11 +210,11 @@ function onReuse(ev: Event) {
           :list-id="`gr-${e._uid}`"
           @remove="removeEntry(e)"
         />
-        <button v-if="!hits.length" type="button" class="button is-small is-light" @click="addEntry('normal')">＋ 添加 Hits 条目</button>
+        <button v-if="!normalEntries.length" type="button" class="button is-small is-light" @click="addEntry('normal')">＋ 添加常规曲条目</button>
       </div>
       <div class="column is-6">
         <EntryEditor
-          v-for="e in bsides"
+          v-for="e in specialEntries"
           :key="e._uid"
           :entry="e"
           :templates="templates"
@@ -222,11 +222,11 @@ function onReuse(ev: Event) {
           :list-id="`gr-${e._uid}`"
           @remove="removeEntry(e)"
         />
-        <button type="button" class="button is-small is-light" @click="addEntry('special')">＋ 添加 B-Side 条目</button>
-        <span v-if="bsides.length > 1" class="is-size-7 has-text-grey ml-2">共 {{ bsides.length }} 个 B-Side 条目</span>
+        <button type="button" class="button is-small is-light" @click="addEntry('special')">＋ 添加特别曲条目</button>
+        <span v-if="specialEntries.length > 1" class="is-size-7 has-text-grey ml-2">共 {{ specialEntries.length }} 个特别曲条目</span>
       </div>
     </div>
-    <p v-if="!hits.length && !bsides.length" class="help">该难度没有任何可游玩条目。</p>
+    <p v-if="!normalEntries.length && !specialEntries.length" class="help">该难度没有任何可游玩条目。</p>
   </div>
 </template>
 
