@@ -1,10 +1,13 @@
 export class ApiError extends Error {
   status: number
   retryAfter: number | null
-  constructor(message: string, status: number, retryAfter: number | null = null) {
+  /** Raw `detail` string from the server error body (may be JSON for 422). */
+  detail: string
+  constructor(message: string, status: number, retryAfter: number | null = null, detail = '') {
     super(message)
     this.status = status
     this.retryAfter = retryAfter
+    this.detail = detail
   }
 }
 
@@ -16,7 +19,11 @@ export function setUnauthorizedHandler(h: UnauthorizedHandler) {
 
 const MUTATING = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 
-function friendly(status: number, detail: string, retryAfter: number | null): string {
+function friendly(status: number, detail: string, retryAfter: number | null, path = ''): string {
+  // Song / assets endpoints use 503 for "GitHub write access not configured"; show the server's own detail there.
+  if (status === 503 && (path.startsWith('/api/v1/songs') || path.startsWith('/api/v1/assets'))) {
+    return detail || '服务暂不可用（GitHub 写入可能尚未配置）'
+  }
   if (status === 429) return `登录尝试过多，请${retryAfter ? ` ${retryAfter} 秒后` : '稍后'}再试`
   if (status === 503) return '服务端尚未配置管理员密码（请运行 scripts/set_admin_password.py）'
   if (status === 401) return detail === 'Invalid password' ? '密码错误' : '未登录或会话已过期'
@@ -52,7 +59,7 @@ export async function request<T>(
     const ra = resp.headers.get('Retry-After')
     const retryAfter = ra ? Number(ra) || null : null
     if (resp.status === 401 && !opts.skipAuthRedirect && onUnauthorized) onUnauthorized()
-    throw new ApiError(friendly(resp.status, detail, retryAfter), resp.status, retryAfter)
+    throw new ApiError(friendly(resp.status, detail, retryAfter, path), resp.status, retryAfter, detail)
   }
   return (await resp.json()) as T
 }
