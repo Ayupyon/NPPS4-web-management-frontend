@@ -1,6 +1,6 @@
 # NPPS4 Web 管理后台（web-management）
 
-NPPS4 Web 管理后台是基于 Vue 3 + Vite + TypeScript 构建的管理前端，对接独立的 NPPS4 Admin API（默认端口 `51377`），提供管理员登录、实时在线人数监测、日活（DAU）趋势分析与 CSV 导出功能，并预留了未来低代码活动编辑器的扩展入口。
+NPPS4 Web 管理后台是基于 Vue 3 + Vite + TypeScript 构建的管理前端，对接独立的 NPPS4 Admin API（默认端口 `51377`），提供管理员登录、实时在线人数监测、日活（DAU）趋势分析、CSV 导出以及歌曲目录管理（自制曲目创建、官方曲目覆写、谱面校验与 B-Side 轮换配置）功能，并预留了活动编辑器的扩展入口。
 
 ---
 
@@ -28,6 +28,11 @@ NPPS4 Web 管理后台是基于 Vue 3 + Vite + TypeScript 构建的管理前端�
   - 支持展开/收起每日明细表格（不完整行高亮显示），并显示当前统计时区偏移。
 - **鉴权 CSV 导出**（`src/api/client.ts`）
   - 通过 `fetch(..., { credentials: 'include' })` 请求 `/monitor/export/online.csv` 与 `/monitor/export/dau.csv`，解析 `Content-Disposition` 文件名后以 `Blob` 触发浏览器下载，避免直接新开链接带来的鉴权或错误页问题。
+- **歌曲管理工作台**（`src/views/SongsListView.vue`、`src/views/SongEditorView.vue`、`src/api/songs.ts`）
+  - **歌曲列表（`/songs`）**：支持关键词、团体、属性、来源（官方/自制）与状态筛选及分页，快速切换启用/归档状态，或触发下架/硬删除确认弹窗（`src/components/SongDeleteModal.vue`）。
+  - **曲目编辑器（`/songs/new`、`/songs/:trackId`）**：编辑曲目元数据与多难度设置（`src/components/SettingPanel.vue`）、Hits / B-Side 条目（`src/components/EntryEditor.vue`）及目标奖励（`src/components/GoalRewardsEditor.vue`）；支持音频/标题图/封面上传、官方资源「还原官方」、谱面 JSON 上传与实时校验及密度直方图预览（`src/components/DensityChart.vue`）。
+  - **B-Side 轮换管理弹窗**（`src/components/RotationsModal.vue`）：在线编辑 `songs/global/rotations.json`，校验轮换组与 `base_date` 唯一性并提交至 GitHub。
+  - **顶部静态资源同步栏**（`src/components/AssetsSyncBar.vue`）：展示服务器当前加载的 catalog 版本、GitHub 最新 commit 与构建工作流状态，支持点击「立即同步到服务器」触发服务端同步。
 
 ---
 
@@ -80,21 +85,33 @@ web-management/
     ├── utils.ts
     ├── api/
     │   ├── client.ts             # fetch 封装、CSRF 头注入、错误处理与 Blob CSV 下载
-    │   └── monitor.ts            # 监测接口类型定义与请求函数
+    │   ├── monitor.ts            # 监测接口类型定义与请求函数
+    │   └── songs.ts              # 歌曲管理、谱面校验、轮换配置与资源同步 API 封装
     ├── components/
+    │   ├── AppLayout.vue         # 公共顶部导航栏与页面容器
+    │   ├── AssetsSyncBar.vue     # 静态资源同步状态栏与手动同步触发
     │   ├── DauChart.vue          # DAU 双轴趋势图、明细表与导出
+    │   ├── DensityChart.vue      # 谱面音符密度直方图
+    │   ├── EntryEditor.vue       # Hits / B-Side 可游玩条目编辑器
+    │   ├── GoalRewardsEditor.vue # 目标奖励列表与 JSON 编辑器
     │   ├── OnlineChart.vue       # 实时在线曲线、缩放保持与导出
     │   ├── OverviewCards.vue     # 顶部 4 张 KPI 概览卡片
+    │   ├── RotationsModal.vue    # B-Side 轮换管理弹窗
+    │   ├── SettingPanel.vue      # 单个难度配置、封面与谱面面板
+    │   ├── SongDeleteModal.vue   # 曲目下架与硬删除确认弹窗
+    │   ├── songEditorTypes.ts    # 曲目编辑器草稿模型与辅助函数
     │   └── echarts-setup.ts      # ECharts 按需注册与调色板常量
     ├── router/
-    │   └── index.ts              # 路由表与登录守卫
+    │   └── index.ts              # 路由表与登录守卫（/monitor、/songs、/songs/new、/songs/:trackId）
     ├── stores/
     │   └── auth.ts               # 管理员认证状态与 401 全局拦截
     ├── styles/
     │   └── theme.css             # 主题 CSS 变量与卡片/登录页样式
     └── views/
         ├── LoginView.vue         # 管理员登录页
-        └── MonitorView.vue       # 监测主工作台与顶部导航栏
+        ├── MonitorView.vue       # 监测主工作台
+        ├── SongsListView.vue     # 歌曲列表与筛选工作台
+        └── SongEditorView.vue    # 新增自制曲与曲目编辑页
 ```
 
 ---
@@ -126,12 +143,23 @@ VITE_API_TARGET=http://127.0.0.1:51377 npm run dev
 # 启动开发服务器（http://localhost:5173）
 npm run dev
 
+# 仅执行 TypeScript / Vue 类型检查
+npm run typecheck
+
 # 类型检查并构建生产包（输出至 dist/）
 npm run build
 
 # 本地预览生产构建产物
 npm run preview
 ```
+
+### 4.4 对接的歌曲管理与资源同步接口
+
+前端 `src/api/songs.ts` 对接 Admin API 的以下鉴权接口（变更请求自动附带 `X-Requested-With: XMLHttpRequest`）：
+
+- **静态资源同步**：`GET /api/v1/assets/sync-status`、`POST /api/v1/assets/sync-now`
+- **曲目与谱面**：`GET /api/v1/songs`、`POST /api/v1/songs`、`GET /api/v1/songs/{track_id}`、`PUT /api/v1/songs/{track_id}`、`PATCH /api/v1/songs/{track_id}/status`、`DELETE /api/v1/songs/{track_id}`、`GET /api/v1/songs/{track_id}/charts/{filename}`
+- **校验、模板、资源预览与轮换**：`POST /api/v1/songs/validate-beatmap`、`GET /api/v1/songs/reward-templates`、`GET /api/v1/songs/preview-asset`、`GET /api/v1/songs/rotations`、`PUT /api/v1/songs/rotations`
 
 ---
 
