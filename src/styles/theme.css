@@ -50,3 +50,18 @@ body { font-family: -apple-system, 'PingFang SC', 'Microsoft YaHei', 'Segoe UI',
 .small-table { max-height: 260px; overflow: auto; }
 .small-table table { font-size: .85rem; }
 tr.partial-row td { background: #fff6e0; }
+/* ---- Songs management ---- */
+.diff-badge { display: inline-flex; align-items: center; gap: .2rem; border-radius: 6px; padding: .05rem .4rem; font-size: .72rem; font-weight: 700; color: #fff; background: var(--attr, #9aa0b5); line-height: 1.5; white-space: nowrap; }
+.diff-badge .star { font-weight: 600; opacity: .9; }
+.switch { position: relative; display: inline-block; width: 38px; height: 22px; cursor: pointer; vertical-align: middle; }
+.switch input { opacity: 0; width: 0; height: 0; position: absolute; }
+.switch .slider { position: absolute; inset: 0; background: #d9d4d2; border-radius: 999px; transition: background .15s; }
+.switch .slider::before { content: ''; position: absolute; left: 3px; top: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform .15s; box-shadow: 0 1px 2px rgba(0, 0, 0, .25); }
+.switch input:checked + .slider { background: var(--pure); }
+.switch input:checked + .slider::before { transform: translateX(16px); }
+.switch .slider.busy { opacity: .5; }
+.attr-chip { cursor: pointer; border-radius: 999px; padding: .15rem .75rem; font-size: .8rem; font-weight: 700; border: 2px solid var(--attr); color: var(--attr); background: #fff; }
+.attr-chip.is-active { background: var(--attr); color: #fff; }
+.sticky-save-bar { position: sticky; bottom: 0; z-index: 20; background: rgba(255, 255, 255, .96); backdrop-filter: blur(6px); border-top: 3px solid transparent; border-image: linear-gradient(90deg, var(--smile), var(--pure), var(--cool)) 1; box-shadow: 0 -6px 18px rgba(43, 45, 66, .08); padding: .75rem 1.25rem; margin: 1.25rem 0 0; border-radius: 12px 12px 0 0; }
+.section-title { font-weight: 700; font-size: 1.05rem; margin-bottom: .75rem; display: flex; align-items: center; gap: .5rem; }
+.field-label-sm { font-size: .75rem; color: var(--ink-soft); margin-bottom: .15rem; display: block; }
