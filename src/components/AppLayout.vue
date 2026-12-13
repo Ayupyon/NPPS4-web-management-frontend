@@ -9,6 +9,7 @@ const auth = useAuthStore()
 const route = useRoute()
 const onMonitor = computed(() => route.path.startsWith('/monitor'))
 const onSongs = computed(() => route.path.startsWith('/songs'))
+const onItems = computed(() => route.path.startsWith('/items'))
 </script>
 
 <template>
@@ -31,6 +32,13 @@ const onSongs = computed(() => route.path.startsWith('/songs'))
           :class="{ 'has-text-weight-bold': onSongs }"
           :style="onSongs ? 'color: var(--smile)' : ''"
           >歌曲管理</router-link
+        >
+        <router-link
+          to="/items"
+          class="navbar-item"
+          :class="{ 'has-text-weight-bold': onItems }"
+          :style="onItems ? 'color: var(--smile)' : ''"
+          >道具管理</router-link
         >
         <span class="navbar-item"><span class="tag is-light">活动编辑器 · 敬请期待</span></span>
       </div>

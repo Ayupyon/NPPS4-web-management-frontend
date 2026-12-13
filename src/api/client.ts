@@ -3,11 +3,14 @@ export class ApiError extends Error {
   retryAfter: number | null
   /** Raw `detail` string from the server error body (may be JSON for 422). */
   detail: string
-  constructor(message: string, status: number, retryAfter: number | null = null, detail = '') {
+  /** Parsed JSON body from the server error response, if available. */
+  body: unknown
+  constructor(message: string, status: number, retryAfter: number | null = null, detail = '', body: unknown = null) {
     super(message)
     this.status = status
     this.retryAfter = retryAfter
     this.detail = detail
+    this.body = body
   }
 }
 
@@ -20,9 +23,12 @@ export function setUnauthorizedHandler(h: UnauthorizedHandler) {
 const MUTATING = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 
 function friendly(status: number, detail: string, retryAfter: number | null, path = ''): string {
-  // Song / assets endpoints use 503 for "GitHub write access not configured"; show the server's own detail there.
-  if (status === 503 && (path.startsWith('/api/v1/songs') || path.startsWith('/api/v1/assets'))) {
-    return detail || '服务暂不可用（GitHub 写入可能尚未配置）'
+  // Song / item / assets endpoints use 503 for "GitHub write access not configured" or unavailable local data.
+  if (
+    status === 503 &&
+    (path.startsWith('/api/v1/songs') || path.startsWith('/api/v1/items') || path.startsWith('/api/v1/assets'))
+  ) {
+    return detail || '服务暂不可用（GitHub 写入或本地数据可能尚未配置）'
   }
   if (status === 429) return `登录尝试过多，请${retryAfter ? ` ${retryAfter} 秒后` : '稍后'}再试`
   if (status === 503) return '服务端尚未配置管理员密码（请运行 scripts/set_admin_password.py）'
@@ -32,7 +38,7 @@ function friendly(status: number, detail: string, retryAfter: number | null, pat
 
 export async function request<T>(
   path: string,
-  opts: { method?: string; body?: unknown; skipAuthRedirect?: boolean } = {},
+  opts: { method?: string; body?: unknown; skipAuthRedirect?: boolean; rawValidator?: (rawText: string) => void } = {},
 ): Promise<T> {
   const method = (opts.method ?? 'GET').toUpperCase()
   const headers: Record<string, string> = { Accept: 'application/json' }
@@ -50,16 +56,23 @@ export async function request<T>(
   }
   if (!resp.ok) {
     let detail = ''
+    let bodyJson: unknown = null
     try {
       const j = await resp.json()
-      detail = typeof j.detail === 'string' ? j.detail : JSON.stringify(j.detail ?? '')
+      bodyJson = j
+      detail = typeof j.detail === 'string' ? j.detail : j.detail !== undefined ? JSON.stringify(j.detail) : ''
     } catch {
       /* ignore */
     }
     const ra = resp.headers.get('Retry-After')
     const retryAfter = ra ? Number(ra) || null : null
     if (resp.status === 401 && !opts.skipAuthRedirect && onUnauthorized) onUnauthorized()
-    throw new ApiError(friendly(resp.status, detail, retryAfter, path), resp.status, retryAfter, detail)
+    throw new ApiError(friendly(resp.status, detail, retryAfter, path), resp.status, retryAfter, detail, bodyJson)
+  }
+  if (opts.rawValidator) {
+    const rawText = await resp.text()
+    opts.rawValidator(rawText)
+    return JSON.parse(rawText) as T
   }
   return (await resp.json()) as T
 }
