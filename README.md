@@ -1,6 +1,6 @@
 # NPPS4 Web 管理后台（web-management）
 
-NPPS4 Web 管理后台是基于 Vue 3 + Vite + TypeScript 构建的管理前端，对接独立的 NPPS4 Admin API（默认端口 `51377`），提供管理员登录、实时在线人数监测、日活（DAU）趋势分析、CSV 导出以及歌曲目录管理（自制曲目创建、官方曲目覆写、谱面校验与 B-Side 轮换配置）功能，并预留了活动编辑器的扩展入口。
+NPPS4 Web 管理后台是基于 Vue 3 + Vite + TypeScript 构建的管理前端，对接独立的 NPPS4 Admin API（默认端口 `51377`），提供管理员登录、实时在线人数监测、日活（DAU）趋势分析、CSV 导出、歌曲目录管理（自制曲目创建、官方曲目覆写、谱面校验与 B-Side 轮换配置）以及道具目录管理（常规道具与 LP 回复道具的卡片式浏览、自制创建、官方覆写/还原、自定义 PNG 图标上传与安全归档/删除）功能，并预留了活动编辑器的扩展入口。
 
 ---
 
@@ -33,6 +33,10 @@ NPPS4 Web 管理后台是基于 Vue 3 + Vite + TypeScript 构建的管理前端�
   - **曲目编辑器（`/songs/new`、`/songs/:trackId`）**：编辑曲目元数据与多难度设置（`src/components/SettingPanel.vue`）、Hits / B-Side 条目（`src/components/EntryEditor.vue`）及目标奖励（`src/components/GoalRewardsEditor.vue`）；支持音频/标题图/封面上传、官方资源「还原官方」、谱面 JSON 上传与实时校验及密度直方图预览（`src/components/DensityChart.vue`）。
   - **B-Side 轮换管理弹窗**（`src/components/RotationsModal.vue`）：在线编辑 `songs/global/rotations.json`，校验轮换组与 `base_date` 唯一性并提交至 GitHub。
   - **顶部静态资源同步栏**（`src/components/AssetsSyncBar.vue`）：展示服务器当前加载的 catalog 版本、GitHub 最新 commit 与构建工作流状态，支持点击「立即同步到服务器」触发服务端同步。
+- **道具管理工作台**（`src/views/ItemsListView.vue`、`src/views/ItemEditorView.vue`、`src/api/items.ts`）
+  - **卡片式道具列表（`/items`）**：复用 `AssetsSyncBar.vue`，提供「常规道具 (`general`)」与「LP 回复道具 (`recovery`)」主标签页，支持关键词、子类型、来源（官方/自制）与状态（活跃/已归档）筛选（持久化至 `sessionStorage`），响应式卡片网格（`src/components/ItemCard.vue`，默认 `24 / 48 / 96` 卡片分页），展示图标预览（含加载失败占位）、来源/覆写/归档徽章、子类型与效果摘要（如 `LP +100%`）、游戏内可用状态徽章，以及编辑/归档/删除快捷操作（核心货币 ID `2/3/4` 锁定保护）。
+  - **分栏式道具编辑器（`/items/new/:kind`、`/items/:kind/:itemId`）**：左栏实时预览 `ItemCard` 与多槽位图标（支持复用官方路径或上传/移除自定义 PNG 覆写）；右栏分组编辑基础元数据、`recovery` / `general` 参数及可折叠扩展子表（`buff`、`unit_reinforce`、`unit_enhance`、`change_delegate`、`user_rank_up`、`item_exchange`、`lottery_ticket`、`expire`）；官方道具支持「还原官方」至 59.4 基线。
+  - **归档与安全硬删除弹窗**（`src/components/ItemDeleteModal.vue`）：展示玩家持有统计（`owner_count`、`total_amount`）与静态引用（`static_references`），支持归档切换与自制道具硬删除（完整处理 HTTP `409` 可强制确认 `force=true` 与不可强制删除 `forceable: false` 的 `item_exchange` 引用阻断流程）。
 
 ---
 
@@ -82,9 +86,12 @@ web-management/
     ├── App.vue
     ├── env.d.ts
     ├── main.ts
+    ├── itemUtils.ts              # 道具类型、校验、效果摘要与 409 冲突解析辅助函数
+    ├── rotationUtils.ts          # B-Side 轮换日期与周期计算辅助函数
     ├── utils.ts
     ├── api/
     │   ├── client.ts             # fetch 封装、CSRF 头注入、错误处理与 Blob CSV 下载
+    │   ├── items.ts              # 道具目录 CRUD、归档、还原与安全删除 API 封装
     │   ├── monitor.ts            # 监测接口类型定义与请求函数
     │   └── songs.ts              # 歌曲管理、谱面校验、轮换配置与资源同步 API 封装
     ├── components/
@@ -94,6 +101,8 @@ web-management/
     │   ├── DensityChart.vue      # 谱面音符密度直方图
     │   ├── EntryEditor.vue       # Hits / B-Side 可游玩条目编辑器
     │   ├── GoalRewardsEditor.vue # 目标奖励列表与 JSON 编辑器
+    │   ├── ItemCard.vue          # 道具卡片组件（列表与编辑器实时预览复用）
+    │   ├── ItemDeleteModal.vue   # 道具归档与安全硬删除确认弹窗（含 409 强制确认）
     │   ├── OnlineChart.vue       # 实时在线曲线、缩放保持与导出
     │   ├── OverviewCards.vue     # 顶部 4 张 KPI 概览卡片
     │   ├── RotationsModal.vue    # B-Side 轮换管理弹窗
@@ -102,16 +111,21 @@ web-management/
     │   ├── songEditorTypes.ts    # 曲目编辑器草稿模型与辅助函数
     │   └── echarts-setup.ts      # ECharts 按需注册与调色板常量
     ├── router/
-    │   └── index.ts              # 路由表与登录守卫（/monitor、/songs、/songs/new、/songs/:trackId）
+    │   └── index.ts              # 路由表与登录守卫（/monitor、/songs/*、/items/*）
     ├── stores/
     │   └── auth.ts               # 管理员认证状态与 401 全局拦截
     ├── styles/
-    │   └── theme.css             # 主题 CSS 变量与卡片/登录页样式
+    │   └── theme.css             # 主题 CSS 变量与卡片/网格/登录页样式
     └── views/
+        ├── ItemEditorView.vue    # 分栏式新建自制道具与道具编辑页
+        ├── ItemsListView.vue     # 卡片式道具列表与筛选工作台
         ├── LoginView.vue         # 管理员登录页
         ├── MonitorView.vue       # 监测主工作台
         ├── SongsListView.vue     # 歌曲列表与筛选工作台
         └── SongEditorView.vue    # 新增自制曲与曲目编辑页
+tests/
+├── itemUtils.test.mjs            # 道具辅助函数与校验/409 解析单元测试
+└── rotationUtils.test.mjs        # B-Side 轮换日期与周期单元测试
 ```
 
 ---
@@ -143,6 +157,9 @@ VITE_API_TARGET=http://127.0.0.1:51377 npm run dev
 # 启动开发服务器（http://localhost:5173）
 npm run dev
 
+# 运行单元测试（Node 内置测试运行器）
+npm test
+
 # 仅执行 TypeScript / Vue 类型检查
 npm run typecheck
 
@@ -160,6 +177,7 @@ npm run preview
 - **静态资源同步**：`GET /api/v1/assets/sync-status`、`POST /api/v1/assets/sync-now`
 - **曲目与谱面**：`GET /api/v1/songs`、`POST /api/v1/songs`、`GET /api/v1/songs/{track_id}`、`PUT /api/v1/songs/{track_id}`、`PATCH /api/v1/songs/{track_id}/status`、`DELETE /api/v1/songs/{track_id}`、`GET /api/v1/songs/{track_id}/charts/{filename}`
 - **校验、模板、资源预览与轮换**：`POST /api/v1/songs/validate-beatmap`、`GET /api/v1/songs/reward-templates`、`GET /api/v1/songs/preview-asset`、`GET /api/v1/songs/rotations`、`PUT /api/v1/songs/rotations`
+- **道具目录管理（`src/api/items.ts`）**：`GET /api/v1/items`、`GET /api/v1/items/{kind}/{item_id}`、`POST /api/v1/items/{kind}`、`PUT /api/v1/items/{kind}/{item_id}`、`PATCH /api/v1/items/{kind}/{item_id}/archive`、`POST /api/v1/items/{kind}/{item_id}/restore`、`DELETE /api/v1/items/{kind}/{item_id}`、`GET /api/v1/items/assets/{path}`
 
 ---
 

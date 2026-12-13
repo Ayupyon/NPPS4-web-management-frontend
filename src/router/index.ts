@@ -10,6 +10,9 @@ const router = createRouter({
     { path: '/songs', name: 'songs', component: () => import('../views/SongsListView.vue'), meta: { requiresAuth: true } },
     { path: '/songs/new', name: 'song-new', component: () => import('../views/SongEditorView.vue'), meta: { requiresAuth: true } },
     { path: '/songs/:trackId(\\d+)', name: 'song-edit', component: () => import('../views/SongEditorView.vue'), meta: { requiresAuth: true } },
+    { path: '/items', name: 'items', component: () => import('../views/ItemsListView.vue'), meta: { requiresAuth: true } },
+    { path: '/items/new/:kind(general|recovery)', name: 'item-new', component: () => import('../views/ItemEditorView.vue'), meta: { requiresAuth: true } },
+    { path: '/items/:kind(general|recovery)/:itemId(\\d+)', name: 'item-edit', component: () => import('../views/ItemEditorView.vue'), meta: { requiresAuth: true } },
     { path: '/:pathMatch(.*)*', redirect: '/monitor' },
   ],
 })
