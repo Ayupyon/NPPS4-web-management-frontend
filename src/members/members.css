@@ -1,6 +1,7 @@
 /* Keep view-specific rules under the route root, including dialogs in the top layer. */
 .members {
   --gap: 1rem;
+  --level-bg: #484c55;
   --padding: 1rem;
   color: var(--ink);
   font-variant-numeric: tabular-nums;
@@ -14,6 +15,20 @@
 .members .muted { color: var(--ink-soft); }
 .members .cut { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; display: block; min-width: 0; }
 .members input { accent-color: var(--smile); }
+.members :is(.level-row, .level-list) .button {
+  background: var(--level-bg);
+  color: #fff;
+  border-color: #686d78;
+  font-variant-numeric: tabular-nums;
+}
+.members .level-list .boosted { background: #514b65; color: #f4ebff; border-color: #73648d; }
+.members :is(.level-row, .level-list) .button:hover { background: #606570; }
+.members :is(.level-row, .level-list) .button[aria-pressed=true] {
+  background: #bc286b;
+  border-color: #bc286b;
+  color: #fff;
+  font-weight: 700;
+}
 .members button:focus-visible { outline: 2px solid var(--cool); outline-offset: 2px; }
 .members .toolbar { padding: 1rem 1.2rem; gap: 1.4rem; flex-wrap: wrap; margin-bottom: var(--gap); }
 .members .search-field { flex: 1; max-width: 46rem; }

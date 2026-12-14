@@ -6,6 +6,7 @@ export interface Field {
   key: string
   group: Group
   label: string
+  unit?: string
   base: number
   min: number
   max?: number
@@ -14,6 +15,9 @@ export interface Field {
 }
 export type Changes = Record<string, number>
 export const attributes = ['HP', 'Smile', 'Pure', 'Cool']
+const triggerUnits: Record<number, string> = {
+  1: '秒', 3: 'NOTE', 4: 'COMBO', 5: '分', 6: 'PERFECT', 12: '星星 PERFECT',
+}
 export const draftKey = (id: number) => 'npps4.members.59.4.draft.' + id
 
 // Master growth rows are offsets from the highest ordinary level. Editing that
@@ -30,7 +34,10 @@ export function editableFields(card: Card, data: Catalog) {
     const add = (col: number, label: string, min = 0, decimal = false, max?: number) => {
       fields.push({ key: 'skill.' + level + '.' + col, group: 'skill', level, label, base: row[col]!, min, decimal, max })
     }
-    if (card.trigger && card.trigger !== 100) add(0, '发动阈值', 1)
+    const unit = triggerUnits[card.trigger]
+    if (unit) fields.push({
+      key: 'skill.' + level + '.0', group: 'skill', level, label: '发动阈值', unit, base: row[0], min: 1,
+    })
     if (card.trigger) add(1, '发动概率 (%)', 0, false, 100)
     if (row[2] && ![2100, 2400].includes(card.effect)) {
       const ratio = [2000, 2600].includes(card.effect)
@@ -38,7 +45,6 @@ export function editableFields(card: Card, data: Catalog) {
     }
     if (row[3]) add(3, '持续时间 (秒)', 0, true)
     if (row[4] !== null) add(4, '发动次数上限', 1)
-    add(5, '技能经验')
   })
   if (card.lead) {
     fields.push({ key: 'rate', group: 'leader', label: '主唱提升 (%)', base: card.rate, min: 0 })
@@ -79,7 +85,7 @@ export function previewEdits(card: Card, data: Catalog, changes: Changes) {
   // Several cards can share a skill ID. Only the isolated preview receives the
   // replacement rows. The catalog and other editors keep their original tables.
   const levels = data.skillLevels[card.sid].map((row, i) =>
-    row.map((n, col) => changes['skill.' + (i + 1) + '.' + col] ?? n) as typeof row)
+    row.map((n, col) => col === 5 ? n : changes['skill.' + (i + 1) + '.' + col] ?? n) as typeof row)
   return { card: updated, data: { ...data, skillLevels: { ...data.skillLevels, [card.sid]: levels } } }
 }
 
@@ -93,6 +99,8 @@ export function readDraft(storage: Pick<Storage, 'getItem'>, id: number, fields:
   const valid = new Map(fields.map(f => [f.key, f]))
   const changes: Changes = {}
   for (const [key, value] of Object.entries(record.changes)) {
+    // Older drafts allowed skill EXP changes. Keep all other validated fields.
+    if (/^skill\.([1-9]|1[0-6])\.5$/.test(key)) continue
     const field = valid.get(key)
     if (!field || typeof value !== 'number' || parseValue(field, String(value)) !== value) {
       throw new Error('Invalid member edit')

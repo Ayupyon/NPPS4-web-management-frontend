@@ -16,10 +16,35 @@ test('each 59.4 card has a valid, unique set of fields for its actual skills', (
     const list = editableFields(card, data)
     assert.equal(new Set(list.map(f => f.key)).size, list.length)
     assert.equal(list.filter(f => f.group === 'stats').length, 4)
-    assert.equal(list.some(f => f.group === 'skill'), !!card.sid)
+    assert.equal(list.some(f => f.group === 'skill'), !!card.sid && card.effect !== 0)
+    assert.ok(!list.some(f => f.group === 'skill' && f.key.endsWith('.5')))
     assert.equal(list.some(f => f.group === 'leader'), !!card.lead)
     for (const f of list) assert.equal(parseValue(f, String(f.base)), f.base)
   }
+})
+
+test('threshold fields have the matching unit at every skill level except chains and non-triggered skills', () => {
+  const expected = { 0: null, 1: '秒', 3: 'NOTE', 4: 'COMBO', 5: '分', 6: 'PERFECT', 12: '星星 PERFECT', 100: null }
+  for (const card of data.cards) {
+    assert.ok(card.trigger in expected)
+    const unit = expected[card.trigger]
+    const thresholds = editableFields(card, data).filter(f => f.label === '发动阈值')
+    assert.equal(thresholds.length, unit ? data.skillLevels[card.sid].length : 0)
+    for (const f of thresholds) assert.equal(f.unit, unit)
+  }
+})
+
+test('retired EXP overrides cannot affect previews or hide supported edits in old drafts', () => {
+  const changes = { 'skill.1.5': 998, 'skill.16.5': 999, 'skill.1.0': 30, 'stat.2': 5350 }
+  const store = { getItem: () => JSON.stringify({ unitId: nico.id, changes }) }
+  const record = readDraft(store, nico.id, fields)
+  assert.deepEqual(record.changes, { 'skill.1.0': 30, 'stat.2': 5350 })
+  assert.deepEqual(evaluateEdits(fields, { 'skill.1.5': '123' }).changes, {})
+  const view = previewEdits(nico, data, changes)
+  for (const level of [1, 16]) {
+    assert.equal(skillAt(view.card, view.data, level)[5], skillAt(nico, data, level)[5])
+  }
+  assert.equal(skillAt(view.card, view.data, 1)[0], 30)
 })
 
 test('edits shift ordinary levels and both limit curves without touching the selected unit', () => {

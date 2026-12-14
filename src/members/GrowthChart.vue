@@ -48,7 +48,8 @@ function selectLevel(event: MouseEvent) {
     </div>
     <div class="line slider">
       <span>Lv.1</span>
-      <input id="growthLevel" v-model.number="preview" type="range" min="1" :max="cap" :aria-label="l.t('预览等级')" />
+      <input id="growthLevel" v-model.number="preview" type="range" min="1" :max="cap"
+        :style="{ '--fill': x(preview) / 6 + '%' }" :aria-label="l.t('预览等级')" />
       <span>Lv.{{ cap }}</span>
     </div>
   </div>
@@ -69,7 +70,12 @@ polyline { fill: none; stroke-width: 2; vector-effect: non-scaling-stroke; }
 .y-max { top: -.25rem; }
 .y-min { bottom: -.25rem; }
 .slider, .baseline, .plot span { color: var(--ink-soft); font-size: .73rem; }
-.slider input { accent-color: var(--line-color); flex: 1; min-width: 0; cursor: pointer; }
+.slider input {
+  appearance: none; flex: 1; min-width: 0; height: 1.4rem; cursor: pointer;
+  background: linear-gradient(to right, var(--line-color) var(--fill), var(--level-bg) var(--fill)) center / 100% 6px no-repeat;
+}
+.slider input::-webkit-slider-thumb { appearance: none; width: 15px; height: 15px; border-radius: 50%; background: var(--line-color); border: 2px solid white; box-shadow: 0 0 0 1px var(--line-color); }
+.slider input::-moz-range-thumb { width: 12px; height: 12px; border-radius: 50%; background: var(--line-color); border: 2px solid white; box-shadow: 0 0 0 1px var(--line-color); }
 @media (max-width: 600px) {
   .controls { gap: .45rem; }
   .controls .buttons { flex-basis: 100%; }

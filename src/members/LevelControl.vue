@@ -60,9 +60,10 @@ function keydown(e: KeyboardEvent) {
 h3 { font-weight: 700; font-size: .86rem; }
 .controls { gap: .35rem; }
 .controls .button { padding-inline: .32rem; font-size: .73rem; }
-.field-level { width: auto; padding-inline: .3rem; font-size: .72rem; white-space: nowrap; }
-.field-level:focus-within { border-color: var(--smile); }
-.field-level input { background: none; border: 0; text-align: center; outline: none; width: 3.6ch; padding: 0; color: var(--ink); font-size: .81rem; font-weight: 600; appearance: textfield; }
+.field-level { width: auto; padding-inline: .3rem; font-size: .72rem; white-space: nowrap; background: var(--level-bg); border-color: var(--level-bg); }
+.field-level:focus-within { outline: 2px solid var(--smile); outline-offset: 1px; }
+.field-level.is-danger { border-color: #ff6685; }
+.field-level input { background: transparent; border: 0; text-align: center; outline: none; width: 3.6ch; padding: 0; color: white; font-size: .81rem; font-weight: 600; appearance: textfield; }
 .field-level input::-webkit-inner-spin-button, .field-level input::-webkit-outer-spin-button { appearance: none; }
-.field-level span { color: var(--ink-soft); }
+.field-level span { color: #e4e7ee; }
 </style>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onActivated, ref, watch } from 'vue'
-import { draftKey } from './editor'
+import { editableFields, readDraft } from './editor'
 import { artHost, kinds, number, type Card } from './catalog'
 import type { MemberIndex } from './search'
 import type { MemberText } from './text'
@@ -29,8 +29,10 @@ const zoom = ref<HTMLDialogElement>()
 const preview = ref({ url: '', alt: '' })
 const hasDraft = ref(false)
 function refreshDraft() {
-  try { hasDraft.value = !!localStorage.getItem(draftKey(props.card.id)) }
-  catch { hasDraft.value = false }
+  try {
+    const record = readDraft(localStorage, props.card.id, editableFields(props.card, data))
+    hasDraft.value = !!record.growth || Object.keys(record.changes).length > 0
+  } catch { hasDraft.value = false }
 }
 onActivated(refreshDraft)
 watch(() => props.card.id, refreshDraft, { immediate: true })

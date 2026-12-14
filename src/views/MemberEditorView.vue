@@ -14,7 +14,7 @@ onMounted(() => window.scrollTo(0, 0))
 </script>
 
 <template>
-  <div class="members editor-page" :lang="language">
+  <div class="members editor-page" data-theme="light" :lang="language">
     <header class="line mb-4">
       <router-link class="button is-small is-light" to="/members">← {{ l.t('返回图鉴') }}</router-link>
       <h1 class="title is-5 mb-0">{{ l.t('卡片数值编辑') }}</h1>
@@ -31,7 +31,15 @@ onMounted(() => window.scrollTo(0, 0))
 </template>
 
 <style scoped>
-.editor-page { max-width: 1250px; margin: auto; }
+.editor-page {
+  max-width: 1250px; margin: auto;
+  /* Keep the fixed white panels readable under a dark OS theme and retain the admin palette. */
+  --bulma-strong-color: var(--ink);
+  --bulma-primary-h: inherit;
+  --bulma-primary-l: inherit;
+  --bulma-link-h: inherit;
+  --bulma-link-l: inherit;
+}
 header { flex-wrap: wrap; gap: .7rem; }
 @media (max-width: 600px) {
   header h1 { order: 3; width: 100%; }

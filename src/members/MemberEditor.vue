@@ -82,8 +82,11 @@ function difference(f: Field) {
   const diff = Number((value - f.base).toFixed(3))
   return (diff > 0 ? '+' : '') + diff
 }
+function parameterName(f: Field) {
+  return t(f.label) + (f.unit ? ' (' + t(f.unit) + ')' : '')
+}
 function label(f: Field) {
-  return (f.level ? 'Lv.' + f.level + ' · ' : '') + t(f.label)
+  return (f.level ? 'Lv.' + f.level + ' · ' : '') + parameterName(f)
 }
 function errorText(f: Field) {
   const { tr } = props.l
@@ -204,7 +207,8 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
           <h2 class="panel-title mb-1">{{ l.skill(card) || t('无技能') }}
             <small v-if="card.sid" class="muted">ID {{ card.sid }}</small>
           </h2>
-          <template v-if="card.sid">
+          <p v-if="card.sid && !visible.length">{{ t(effects[card.effect]) }} · {{ t('该技能没有可编辑的参数。') }}</p>
+          <template v-else-if="card.sid">
             <p>{{ t(effects[card.effect]) }} · {{ t(triggers[card.trigger]) }} · {{ l.tr('仅修改所选等级', '選択したレベルのみ変更', 'Only this level changes') }}</p>
             <div class="line level-list mt-3" :aria-label="t('技能等级')">
               <button v-for="(_, i) in levels" :key="i" class="button is-small" :class="{
@@ -227,7 +231,7 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
           </div>
           <div v-for="field in visible" :key="field.key" class="edit-row" :class="{ modified: field.key in result.changes }">
             <label :for="field.key">
-              <span v-if="field.group === 'stats'" class="dot" :class="field.label"></span>{{ t(field.label) }}
+              <span v-if="field.group === 'stats'" class="dot" :class="field.label"></span>{{ parameterName(field) }}
             </label>
             <span class="muted">{{ field.base }}</span>
             <input :id="field.key" class="input" :class="{ 'is-danger': result.invalid.has(field.key) }"
@@ -328,7 +332,6 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
 .edit-context p, .edit-context small { color: var(--ink-soft); font-size: .82rem; font-weight: 400; }
 .level-list { flex-wrap: wrap; gap: .35rem; }
 .level-list button { min-width: 2rem; padding-inline: .4rem; }
-.level-list .boosted:not(.is-primary) { background: #f4f1ff; color: #6942a3; }
 .level-list .edited::after { content: ''; position: absolute; width: 7px; height: 7px; border-radius: 50%; right: -3px; top: -3px; background: var(--cool); }
 .edit-row { display: grid; grid-template-columns: 1.35fr 1fr 1.35fr .9fr 2rem; gap: .25rem .85rem; align-items: center; padding: .7rem 1rem; font-size: .9rem; overflow-wrap: anywhere; }
 .edit-row + .edit-row { border-top: 1px solid var(--border); }
