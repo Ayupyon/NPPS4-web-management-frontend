@@ -13,6 +13,7 @@ const router = createRouter({
     { path: '/items', name: 'items', component: () => import('../views/ItemsListView.vue'), meta: { requiresAuth: true } },
     { path: '/items/new/:kind(general|recovery)', name: 'item-new', component: () => import('../views/ItemEditorView.vue'), meta: { requiresAuth: true } },
     { path: '/items/:kind(general|recovery)/:itemId(\\d+)', name: 'item-edit', component: () => import('../views/ItemEditorView.vue'), meta: { requiresAuth: true } },
+    { path: '/members', name: 'members', component: () => import('../views/MembersListView.vue'), meta: { requiresAuth: true } },
     { path: '/:pathMatch(.*)*', redirect: '/monitor' },
   ],
 })

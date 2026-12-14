@@ -10,10 +10,11 @@ const route = useRoute()
 const onMonitor = computed(() => route.path.startsWith('/monitor'))
 const onSongs = computed(() => route.path.startsWith('/songs'))
 const onItems = computed(() => route.path.startsWith('/items'))
+const onMembers = computed(() => route.name === 'members')
 </script>
 
 <template>
-  <nav class="navbar app-nav is-white" role="navigation">
+  <nav class="navbar app-nav is-white" :class="{ 'members-nav': onMembers }" role="navigation">
     <div class="navbar-brand">
       <span class="navbar-item brand-title is-size-5">NPPS4 管理后台</span>
     </div>
@@ -40,6 +41,13 @@ const onItems = computed(() => route.path.startsWith('/items'))
           :style="onItems ? 'color: var(--smile)' : ''"
           >道具管理</router-link
         >
+        <router-link
+          to="/members"
+          class="navbar-item"
+          :class="{ 'has-text-weight-bold': onMembers }"
+          :style="onMembers ? 'color: var(--smile)' : ''"
+          >社员管理</router-link
+        >
         <span class="navbar-item"><span class="tag is-light">活动编辑器 · 敬请期待</span></span>
       </div>
       <div class="navbar-end is-flex-wrap-wrap" style="gap: 0.5rem; align-items: center; padding-right: 0.75rem">
@@ -49,9 +57,21 @@ const onItems = computed(() => route.path.startsWith('/items'))
     </div>
   </nav>
 
-  <main class="section" style="padding-top: 1.5rem">
+  <main class="section" :class="{ 'members-section': onMembers }" style="padding-top: 1.5rem">
     <div class="container" :class="containerClass">
       <slot />
     </div>
   </main>
 </template>
+
+<style scoped>
+.members-section { padding-bottom: 1.5rem; }
+@media (max-width: 1023px) {
+  .members-nav .navbar-menu { padding-block: 0; }
+  .members-nav .navbar-end { position: absolute; right: 0; top: .65rem; }
+  .members-nav .navbar-start { display: flex; overflow: auto; }
+  .members-nav .navbar-start > a { font-size: .85rem; padding-inline: .65rem; white-space: nowrap; }
+  .members-nav .navbar-start > span { display: none; }
+  .members-section { padding: .75rem !important; }
+}
+</style>
