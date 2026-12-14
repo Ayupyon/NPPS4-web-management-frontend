@@ -1,5 +1,5 @@
 import { aliases } from './aliases'
-import { colors, labels, kinds, languages, normalize, rarities, teams, effects, triggers } from './catalog'
+import { colors, labels, kindOrder, kinds, languages, normalize, rarities, searchablePickers, teams, effects, triggers } from './catalog'
 import type { Card, Catalog, Facet, IndexEntry, PairArt } from './catalog'
 import { textFor } from './text'
 
@@ -52,7 +52,7 @@ export function buildIndex(data: Catalog) {
     const sets = c.album.map(String)
     const fields: IndexEntry['fields'] = {
       who: [String(c.who)], rarity: [c.rarity], color: [c.color], team: [c.team], sub: [c.sub || '无小队标签'],
-      subSource: [c.subSource], year: [c.year || '无年级'], kind: [String(c.kind)], usage: [c.usage],
+      subSource: [c.subSource], year: [c.year || '无年级'], kind: [String(c.kind)],
       tag: c.tag.length ? c.tag.map(String) : ['0'], bonus: c.extra.length ? c.extra.map(e => String(e[0])) : ['0'],
       album: sets.length ? [...new Set(sets.flatMap(id => [id, whole.get(id) || id]))] : ['0'],
       trigger: [String(c.trigger)], effect: [String(c.effect)], lead: [String(c.lead)],
@@ -72,8 +72,8 @@ export function buildIndex(data: Catalog) {
   })
 
   const ordering: Partial<Record<Facet, string[]>> = {
-    rarity: rarities, color: colors, team: teams, kind: Object.keys(kinds), year: ['1年生','2年生','3年生','无年级'],
-    subSource: ['原始标签','补充分类','无适用小队'], usage: ['普通社员','辅助/特殊'],
+    rarity: rarities, color: colors, team: teams, kind: kindOrder, year: ['1年生','2年生','3年生','无年级'],
+    subSource: ['原始标签','补充分类','无适用小队'],
     sub: ['Printemps','lily white','BiBi','CYaRon！','AZALEA','Guilty Kiss','DiverDiva','A・ZU・NA','QU4RTZ',
       'R3BIRTH','CatChu!','KALEIDOSCORE','5yncri5e!','无小队标签'],
     tag: ['0', ...Object.keys(data.tags)],
@@ -84,7 +84,7 @@ export function buildIndex(data: Catalog) {
     const countsForKey = counts.get(key)!
     const ids = ordering[key] || [...countsForKey.keys()].sort((a, b) => Number(a) - Number(b))
     options[key] = [...new Set([...ids, ...countsForKey.keys()])].map(id => {
-      const terms = [id, ...texts.map(l => l.option(key, id))]
+      const terms = searchablePickers.has(key) ? [id, ...texts.map(l => l.option(key, id))] : []
       if (key === 'who') terms.push(aliasesByName.get(data.people[+id][0]) || '', data.people[+id][2])
       return { id, search: normalize(terms.join('|')), count: countsForKey.get(id) || 0 }
     })

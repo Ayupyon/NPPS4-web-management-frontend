@@ -61,6 +61,7 @@ export const rarities = ['N', 'R', 'SR', 'SSR', 'UR']
 export const teams = ["μ's", 'Aqours', '虹咲', 'Liella!', '其他']
 export const common = ['1', '2', '3', '5']
 export const kinds: Names = { 1:'通常卡', 2:'活动卡', 3:'特典卡', 4:'练习用卡', 5:'BOX 限定卡', 6:'服装卡', 7:'LIVE ARENA 对手' }
+export const kindOrder = [...common, ...Object.keys(kinds).filter(id => !common.includes(id))]
 export const effects: Names = {
   [-1]:'无', 0:'技能经验获取', 4:'判定强化（小）', 5:'判定强化（大）', 9:'体力回复', 11:'分数增加',
   2000:'技能发动率上升', 2100:'重复上一技能', 2200:'PERFECT 加分', 2300:'COMBO FEVER',
@@ -70,9 +71,10 @@ export const triggers: Names = { 0:'无', 1:'时间', 3:'节奏图标', 4:'COMBO
 export const labels = {
   rarity:'稀有度', color:'属性', team:'团队', who:'角色', sub:'小队', subSource:'小队来源', year:'年级',
   tag:'分组标签', album:'套卡', kind:'卡片种类', trigger:'技能发动条件', effect:'技能效果', lead:'主唱技能',
-  bonus:'额外主唱技能', usage:'社员用途', sid:'技能 ID', lid:'主唱技能 ID', rate:'主唱提升比例', threshold:'发动阈值',
+  bonus:'额外主唱技能', sid:'技能 ID', lid:'主唱技能 ID', rate:'主唱提升比例', threshold:'发动阈值',
 }
 export type Facet = keyof typeof labels
+export const searchablePickers = new Set<Facet>(['who', 'sub', 'subSource', 'tag', 'album', 'bonus'])
 export type Filters = Partial<Record<Facet, string[]>>
 export const defaultFilters = (): Filters => ({ kind: [...common] })
 export const defaultKinds = (ids: string[] = []) => ids.length === common.length && common.every(id => ids.includes(id))

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { labels, normalize, words, type Facet, type Filters } from './catalog'
+import { labels, normalize, searchablePickers, words, type Facet, type Filters } from './catalog'
 import type { MemberText } from './text'
 import type { MemberIndex, Role } from './search'
 import MemberAvatar from './MemberAvatar.vue'
@@ -17,6 +17,7 @@ const expanded = ref(new Set([
 ]))
 const tokens = computed(() => words(search.value))
 const options = computed(() => {
+  if (!searchablePickers.has(props.facet)) return props.index.options[props.facet]
   const direct = props.facet === 'who' && normalize(search.value).match(/^(?:id:?)?(\d+)$/)
   return props.index.options[props.facet].filter(o =>
     direct ? o.id === direct[1] : tokens.value.every(w => o.search.includes(w)))
@@ -70,7 +71,8 @@ onMounted(() => modal.value?.showModal())
         </div>
         <button class="delete ml-auto" :aria-label="l.t('取消')" @click="emit('close')"></button>
       </div>
-      <input v-model="search" class="input is-small" type="search" :placeholder="placeholder" :aria-label="placeholder" autofocus />
+      <input v-if="searchablePickers.has(facet)" v-model="search" class="input is-small" type="search"
+        :placeholder="placeholder" :aria-label="placeholder" autofocus />
       <div class="line">
         <button class="button is-small is-light" @click="set(visible)">{{ l.t('全选') }}</button>
         <button class="button is-small is-light" @click="set(visible, 'none')">{{ l.t('全不选') }}</button>

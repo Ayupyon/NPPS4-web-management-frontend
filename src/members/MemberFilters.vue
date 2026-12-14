@@ -7,9 +7,9 @@ import type { MemberText } from './text'
 const props = defineProps<{ index: MemberIndex; filters: Filters; l: MemberText; total: number }>()
 const emit = defineEmits<{ set: [key: Facet, ids?: string[]]; pick: [key: Facet]; reset: []; close: []; apply: [] }>()
 const sidebar = ref<HTMLElement>()
-const basic: Facet[] = ['rarity', 'color', 'team']
-const identity: Facet[] = ['who','sub','subSource','year','tag','album']
-const ability: Facet[] = ['trigger','effect','lead','bonus','usage']
+const basic: Facet[] = ['rarity', 'color', 'team', 'year']
+const identity: Facet[] = ['who','sub','subSource','tag','album']
+const ability: Facet[] = ['trigger','effect','lead','bonus']
 const advanced: Facet[] = ['sid','lid','rate','threshold']
 const shortcuts = ['基础','角色','种类','技能']
 const types = computed(() => props.index.options.kind.map(o => o.id))
@@ -79,7 +79,7 @@ function reset() {
         <button class="link ml-auto" :class="{ muted: !defaultKinds(filters.kind) }" @click="emit('set','kind',[...common])">{{ l.t('常用') }}</button>
         <button class="link" @click="emit('set', 'kind', types.filter(id => !activeTypes.includes(id)))">{{ l.t('反选') }}</button>
       </div>
-      <div v-for="opt in index.options.kind" :key="opt.id" class="line kind-row">
+      <div v-for="opt in index.options.kind" :key="opt.id" class="line kind-row" :class="{ special: !common.includes(opt.id) }">
         <label class="line">
           <input type="checkbox" data-toggle="kind" :data-v="opt.id" :checked="activeTypes.includes(opt.id)" @change="toggle('kind', opt.id)" />
           {{ l.option('kind', opt.id) }}<small class="ml-auto muted">{{ opt.count.toLocaleString('en-US') }}</small>
@@ -88,7 +88,7 @@ function reset() {
       </div>
     </section>
     <section class="stack">
-      <h3>{{ l.t('技能与用途') }}</h3>
+      <h3>{{ l.t('技能筛选') }}</h3>
       <button v-for="key in ability" :key="key" class="button is-small picker" :class="{ chosen: filters[key] }"
         :data-pick="key" @click="emit('pick', key)">
         {{ l.t(labels[key]) }}<span class="cut ml-auto">{{ summary(key) }}</span> ›
@@ -114,15 +114,16 @@ h3 { font-size: .85rem; font-weight: 700; }
 .facet + .facet { margin-top: 1rem; }
 .chips { display: flex; flex-wrap: wrap; gap: .32rem; }
 .chips .button { flex: 1 0 auto; padding-inline: .4rem; min-width: 0; }
-.color .button { flex-basis: 45%; }
+.color .button, .year .button { flex-basis: 45%; }
 .team .button { flex-basis: 28%; }
 .dot { height: .55rem; width: .55rem; border-radius: 50%; background: var(--accent); margin-right: .35rem; }
 .stack { display: grid; gap: .48rem; grid-template-columns: minmax(0, 1fr); }
-.picker { width: 100%; justify-content: space-between; font-size: .8rem; gap: .4rem; height: 2.15rem; }
+.picker { box-sizing: border-box; width: 100%; justify-content: space-between; font-size: .8rem; gap: .4rem; min-height: 2.15rem; height: auto; white-space: normal; text-align: left; }
 .picker span, summary { font-size: .75rem; color: var(--ink-soft); }
 .picker.chosen, .chips .button[aria-pressed=true] { background: var(--tint, var(--smile-soft)); border-color: var(--accent,var(--smile)); font-weight: 600; }
 .picker.chosen span { color: var(--ink); }
 .kind-row { padding: .3rem 0; font-size: .8rem; }
+.kind-row:not(.special) + .special { border-top: 1px dashed var(--border); padding-top: .65rem; margin-top: .35rem; }
 .kind-row label { flex: 1; cursor: pointer; }
 .kind-row small { font-size: .73rem; }
 .link { font-size: .75rem; color: #bf316d; }

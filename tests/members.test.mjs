@@ -3,8 +3,8 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import {
-  cardLevelCap, defaultFilters, directKey, languages, leaderText, matches, normalize,
-  pageNumbers, skillAt, sortCards, statsAt, words,
+  cardLevelCap, defaultFilters, directKey, kindOrder, labels, languages, leaderText, matches, normalize,
+  pageNumbers, searchablePickers, skillAt, sortCards, statsAt, words,
 } from '../src/members/catalog.ts'
 
 const data = JSON.parse(readFileSync(new URL('../src/members/catalog-59.4.json', import.meta.url), 'utf8'))
@@ -24,6 +24,27 @@ test('59.4 preserves both numbering systems, the four default kinds and subgroup
   assert.equal(data.zh.titles[nico.id], '炎夏的聚焦点☆')
   assert.equal(nico.title, '真夏の熱視線☆')
   assert.equal(nico.en, 'Summer Glances')
+})
+
+test('kind order separates the default four from special cards without a usage filter', () => {
+  assert.deepEqual(kindOrder, ['1', '2', '3', '5', '4', '6', '7'])
+  assert.deepEqual(kindOrder.slice(0, 4), defaultFilters().kind)
+  assert.ok(!('usage' in labels))
+  const special = cards.filter(c => kindOrder.slice(4).includes(String(c.kind)))
+  assert.equal(special.length, 175)
+  assert.deepEqual(special, cards.filter(c => c.usage === '辅助/特殊'))
+})
+
+test('grades combine with teams and only the extra leader picker has skill search', () => {
+  const skills = ['trigger', 'effect', 'lead', 'bonus', 'sid', 'lid', 'rate', 'threshold']
+  assert.deepEqual(skills.filter(key => searchablePickers.has(key)), ['bonus'])
+  assert.ok(!searchablePickers.has('year'))
+  const criteria = [['kind', defaultFilters().kind], ['team', ["μ's"]], ['year', ['3年生']]]
+  const selected = cards.filter(card => matches({
+    card, fields: { team: [card.team], year: [card.year || '无年级'], kind: [String(card.kind)] },
+  }, criteria, []))
+  assert.equal(selected.length, 514)
+  assert.ok(selected.includes(nico))
 })
 
 test('numeric searches distinguish album numbers from internal IDs', () => {
