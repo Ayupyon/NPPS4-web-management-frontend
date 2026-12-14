@@ -1,5 +1,8 @@
 import { aliases } from './aliases'
-import { colors, labels, kindOrder, kinds, languages, normalize, rarities, searchablePickers, teams, effects, triggers } from './catalog'
+import {
+  colors, effects, kindOrder, kinds, labels, languages, normalize, pairAliases,
+  rarities, searchablePickers, specialGroupByTag, teams, triggers,
+} from './catalog'
 import type { Card, Catalog, Facet, IndexEntry, PairArt } from './catalog'
 import { textFor } from './text'
 
@@ -76,15 +79,20 @@ export function buildIndex(data: Catalog) {
     subSource: ['原始标签','补充分类','无适用小队'],
     sub: ['Printemps','lily white','BiBi','CYaRon！','AZALEA','Guilty Kiss','DiverDiva','A・ZU・NA','QU4RTZ',
       'R3BIRTH','CatChu!','KALEIDOSCORE','5yncri5e!','无小队标签'],
-    tag: ['0', ...Object.keys(data.tags)],
     album: ['0', ...Object.keys(data.series).flatMap(id => whole.get(id) === 's' + id ? ['s' + id, id] : [id])],
   }
   const options = {} as Record<Facet, MemberOption[]>
   for (const key of keys) {
     const countsForKey = counts.get(key)!
     const ids = ordering[key] || [...countsForKey.keys()].sort((a, b) => Number(a) - Number(b))
-    options[key] = [...new Set([...ids, ...countsForKey.keys()])].map(id => {
+    const choices = key === 'tag' ? [...specialGroupByTag.keys()] : [...new Set([...ids, ...countsForKey.keys()])]
+    options[key] = choices.map(id => {
       const terms = searchablePickers.has(key) ? [id, ...texts.map(l => l.option(key, id))] : []
+      if (key === 'tag') {
+        const alias = pairAliases[+id]
+        terms.push(...texts.map(l => l.t(specialGroupByTag.get(id)!)))
+        if (alias) terms.push(String(alias), ...texts.map(l => l.tag(alias)))
+      }
       if (key === 'who') terms.push(aliasesByName.get(data.people[+id][0]) || '', data.people[+id][2])
       return { id, search: normalize(terms.join('|')), count: countsForKey.get(id) || 0 }
     })

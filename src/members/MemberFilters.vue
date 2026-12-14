@@ -8,9 +8,9 @@ const props = defineProps<{ index: MemberIndex; filters: Filters; l: MemberText;
 const emit = defineEmits<{ set: [key: Facet, ids?: string[]]; pick: [key: Facet]; reset: []; close: []; apply: [] }>()
 const sidebar = ref<HTMLElement>()
 const basic: Facet[] = ['rarity', 'color', 'team', 'year']
-const identity: Facet[] = ['who','sub','subSource','tag','album']
+const identity: Facet[] = ['who','sub','tag','album']
 const ability: Facet[] = ['trigger','effect','lead','bonus']
-const advanced: Facet[] = ['sid','lid','rate','threshold']
+const advanced: Facet[] = ['subSource','sid','lid','rate','threshold']
 const shortcuts = ['基础','角色','种类','技能']
 const types = computed(() => props.index.options.kind.map(o => o.id))
 const activeTypes = computed(() => props.filters.kind ?? types.value)

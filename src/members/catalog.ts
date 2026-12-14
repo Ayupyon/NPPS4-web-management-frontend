@@ -70,11 +70,31 @@ export const effects: Names = {
 export const triggers: Names = { 0:'无', 1:'时间', 3:'节奏图标', 4:'COMBO', 5:'得分', 6:'PERFECT', 12:'星星 PERFECT', 100:'连锁发动' }
 export const labels = {
   rarity:'稀有度', color:'属性', team:'团队', who:'角色', sub:'小队', subSource:'小队来源', year:'年级',
-  tag:'分组标签', album:'套卡', kind:'卡片种类', trigger:'技能发动条件', effect:'技能效果', lead:'主唱技能',
+  tag:'特殊分组', album:'套卡', kind:'卡片种类', trigger:'技能发动条件', effect:'技能效果', lead:'主唱技能',
   bonus:'额外主唱技能', sid:'技能 ID', lid:'主唱技能 ID', rate:'主唱提升比例', threshold:'发动阈值',
 }
 export type Facet = keyof typeof labels
-export const searchablePickers = new Set<Facet>(['who', 'sub', 'subSource', 'tag', 'album', 'bonus'])
+export const searchablePickers = new Set<Facet>(['who', 'sub', 'tag', 'album', 'bonus'])
+
+// 59.4 has two tag IDs for some pairs. They select identical card sets.
+// Use the more descriptive label and index both names only in this picker.
+export const pairAliases: Record<number, number> = {
+  23: 74, 24: 105, 25: 90, 26: 86, 27: 97, 28: 103, 29: 80, 30: 83,
+  54: 132, 55: 133, 56: 108, 148: 117, 149: 126, 150: 141,
+}
+const alternateIds = new Set(Object.values(pairAliases))
+const pairs = Array.from({ length: 72 }, (_, i) => 71 + i).filter(id => !alternateIds.has(id))
+export const specialGroups: Record<string, number[]> = {
+  '成员组合': [
+    23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 38, 39, 40,
+    53, 54, 55, 56, 57, 58, 148, 149, 150, 151, ...pairs,
+  ],
+  '歌曲组合': [37],
+  '联动作品': [70, 144, 145, 147],
+  '特殊身份': [12, 13, 146, 50, 51, 52, 0],
+}
+export const specialGroupByTag = new Map(Object.entries(specialGroups).flatMap(([name, ids]) =>
+  ids.map(id => [String(id), name] as const)))
 export type Filters = Partial<Record<Facet, string[]>>
 export const defaultFilters = (): Filters => ({ kind: [...common] })
 export const defaultKinds = (ids: string[] = []) => ids.length === common.length && common.every(id => ids.includes(id))

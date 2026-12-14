@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { labels, normalize, searchablePickers, words, type Facet, type Filters } from './catalog'
+import { labels, normalize, searchablePickers, specialGroupByTag, specialGroups, words, type Facet, type Filters } from './catalog'
 import type { MemberText } from './text'
 import type { MemberIndex, Role } from './search'
 import MemberAvatar from './MemberAvatar.vue'
@@ -9,6 +9,8 @@ const props = defineProps<{ facet: Facet; index: MemberIndex; filters: Filters; 
 const emit = defineEmits<{ close: []; apply: [values?: string[]] }>()
 const modal = ref<HTMLDialogElement>()
 const search = ref('')
+const categories = ['全部', ...Object.keys(specialGroups)]
+const category = ref('全部')
 const grouped = ref(props.facet === 'who')
 const draft = ref(new Set(props.filters[props.facet] || []))
 const expanded = ref(new Set([
@@ -19,8 +21,10 @@ const tokens = computed(() => words(search.value))
 const options = computed(() => {
   if (!searchablePickers.has(props.facet)) return props.index.options[props.facet]
   const direct = props.facet === 'who' && normalize(search.value).match(/^(?:id:?)?(\d+)$/)
-  return props.index.options[props.facet].filter(o =>
-    direct ? o.id === direct[1] : tokens.value.every(w => o.search.includes(w)))
+  return props.index.options[props.facet].filter(o => {
+    if (props.facet === 'tag' && category.value !== '全部' && specialGroupByTag.get(o.id) !== category.value) return false
+    return direct ? o.id === direct[1] : tokens.value.every(w => o.search.includes(w))
+  })
 })
 const groups = computed(() => {
   const exact = props.index.groups.find(g => props.index.texts.some(l => normalize(l.t(g.name)) === normalize(search.value)))
@@ -53,7 +57,8 @@ function selected(members: Role[]) {
   return members.filter(m => m.ids.some(id => draft.value.has(id))).length
 }
 function confirm() {
-  emit('apply', draft.value.size === props.index.options[props.facet].length ? undefined : [...draft.value])
+  const unrestricted = props.facet !== 'tag' && draft.value.size === props.index.options[props.facet].length
+  emit('apply', unrestricted ? undefined : [...draft.value])
 }
 watch(grouped, () => { search.value = '' })
 onMounted(() => modal.value?.showModal())
@@ -73,13 +78,18 @@ onMounted(() => modal.value?.showModal())
       </div>
       <input v-if="searchablePickers.has(facet)" v-model="search" class="input is-small" type="search"
         :placeholder="placeholder" :aria-label="placeholder" autofocus />
+      <nav v-if="facet === 'tag'" class="line categories" :aria-label="l.t('特殊分组')">
+        <button v-for="name in categories" :key="name" class="button is-small is-rounded is-light"
+          :aria-pressed="category === name" :data-category="name"
+          @click="category = name">{{ l.t(name) }}</button>
+      </nav>
       <div class="line">
         <button class="button is-small is-light" @click="set(visible)">{{ l.t('全选') }}</button>
         <button class="button is-small is-light" @click="set(visible, 'none')">{{ l.t('全不选') }}</button>
         <button class="button is-small is-light" @click="set(visible, 'invert')">{{ l.t('反选') }}</button>
         <span class="ml-auto is-size-7">{{ l.picked(chosenCount) }}</span>
       </div>
-      <div :key="search + grouped" class="choices">
+      <div :key="search + grouped + category" class="choices">
         <div v-if="!visible.length" class="has-text-centered py-5">{{ l.t('没有匹配选项') }}</div>
         <template v-else-if="grouped">
           <section v-for="group in groups" :key="group.name">
@@ -103,13 +113,13 @@ onMounted(() => modal.value?.showModal())
             </div>
           </section>
         </template>
-        <template v-else>
+        <div v-else :class="{ 'special-choices': facet === 'tag' }">
           <label v-for="opt in options" :key="opt.id" class="line choice" :class="{ chosen: draft.has(opt.id) }">
             <input type="checkbox" :data-opt="opt.id" :checked="draft.has(opt.id)" @change="toggle([opt.id])" />
             {{ l.option(facet, opt.id) }}
             <small class="ml-auto">{{ l.count(opt.count) }}</small>
           </label>
-        </template>
+        </div>
       </div>
       <footer class="line">
         <button class="button is-small is-ghost" @click="emit('apply')">{{ l.t('恢复不限') }}</button>
@@ -124,6 +134,15 @@ onMounted(() => modal.value?.showModal())
 .member-picker { width: min(720px, 96vw); padding: 0; }
 .picker-layout { display: flex; flex-direction: column; gap: .75rem; height: min(78dvh, 690px); padding: 1rem; }
 .choices { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.categories { flex-wrap: wrap; gap: .4rem; }
+.categories .button[aria-pressed=true] { background: var(--smile-soft); color: #ad1d59; border-color: var(--brand); font-weight: 600; }
+@media (max-width: 480px) {
+  .categories { gap: .25rem; }
+  .categories .button { padding-inline: .4rem; }
+}
+@media (min-width: 650px) {
+  .special-choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .15rem .5rem; }
+}
 section { border-bottom: 1px solid var(--border); }
 .group-head { padding-block: .35rem; }
 .expand { flex: 1; color: var(--ink); font-weight: 700; text-align: left; padding: .35rem; }

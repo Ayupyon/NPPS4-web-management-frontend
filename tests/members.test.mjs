@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import {
   cardLevelCap, defaultFilters, directKey, kindOrder, labels, languages, leaderText, matches, normalize,
-  pageNumbers, searchablePickers, skillAt, sortCards, statsAt, words,
+  pageNumbers, pairAliases, searchablePickers, skillAt, sortCards, specialGroupByTag, specialGroups, statsAt, words,
 } from '../src/members/catalog.ts'
 
 const data = JSON.parse(readFileSync(new URL('../src/members/catalog-59.4.json', import.meta.url), 'utf8'))
@@ -45,6 +45,33 @@ test('grades combine with teams and only the extra leader picker has skill searc
   }, criteria, []))
   assert.equal(selected.length, 514)
   assert.ok(selected.includes(nico))
+})
+
+test('special groups show unique 59.4 card sets and keep original member tags intact', () => {
+  assert.equal(labels.tag, '特殊分组')
+  assert.deepEqual(Object.keys(specialGroups), ['成员组合', '歌曲组合', '联动作品', '特殊身份'])
+  assert.ok(!searchablePickers.has('subSource'))
+  const hidden = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 14, 22, 41, 49, 60, 61, 69, 143, 1000, 1001, 1002, 2000, 3008]
+  for (const id of hidden) assert.ok(!specialGroupByTag.has(String(id)))
+  const idsFor = id => cards.filter(c => id ? c.tag.includes(id) : !c.tag.length).map(c => c.id)
+  const signatures = new Set()
+  for (const id of Object.values(specialGroups).flat()) {
+    const ids = idsFor(id)
+    assert.ok(ids.length > 0, 'Empty group ' + id)
+    assert.ok(!signatures.has(ids.join(',')), 'Duplicate group ' + id)
+    signatures.add(ids.join(','))
+  }
+  assert.equal(signatures.size, 97)
+  assert.equal(idsFor(0).length, 43)
+  assert.equal(idsFor(24).length, 342)
+  assert.equal(idsFor(37).length, 1197)
+  assert.equal(idsFor(8).length, 514)
+  assert.equal(cards.filter(c => c.extra.some(([id]) => id === 8)).length, 26)
+  for (const [id, alias] of Object.entries(pairAliases)) {
+    assert.ok(specialGroupByTag.has(id))
+    assert.ok(!specialGroupByTag.has(String(alias)))
+    assert.deepEqual(idsFor(+id), idsFor(alias))
+  }
 })
 
 test('numeric searches distinguish album numbers from internal IDs', () => {
