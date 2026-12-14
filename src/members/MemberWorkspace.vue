@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onDeactivated, ref, watch } from 'vue'
 import {
   colors, common, defaultFilters, defaultKinds, directKey, effects, kinds, labels, languages, matches,
   pageNumbers, sortCards, words, type Card, type Facet, type Filters, type Language,
@@ -11,15 +11,7 @@ import MemberDetail from './MemberDetail.vue'
 import MemberPicker from './MemberPicker.vue'
 
 const props = defineProps<{ index: MemberIndex }>()
-const key = 'npps4.members.language'
-const language = ref<Language>('zh-CN')
-try {
-  const saved = localStorage.getItem(key) as Language
-  if (languages.includes(saved)) language.value = saved
-} catch { /* Private mode may disable storage. */ }
-watch(language, lang => {
-  try { localStorage.setItem(key, lang) } catch { /* Keep the session preference. */ }
-})
+const language = defineModel<Language>('language', { required: true })
 const l = computed(() => props.index.texts[languages.indexOf(language.value)])
 const t = (text: string) => l.value.t(text)
 const query = ref('')
@@ -189,11 +181,12 @@ function keydown(e: KeyboardEvent) {
 }
 const widths = ['(max-width: 1150px)', '(max-width: 800px)'].map(q => matchMedia(q))
 function closeDrawer() { drawer.value = undefined }
-onMounted(() => {
+onActivated(() => {
+  if (drawer.value && !widths[0].matches) closeDrawer()
   document.addEventListener('keydown', keydown)
   widths.forEach(w => w.addEventListener('change', closeDrawer))
 })
-onBeforeUnmount(() => {
+onDeactivated(() => {
   document.removeEventListener('keydown', keydown)
   widths.forEach(w => w.removeEventListener('change', closeDrawer))
 })
@@ -331,5 +324,3 @@ onBeforeUnmount(() => {
     </dialog>
   </div>
 </template>
-
-<style src="./members.css"></style>

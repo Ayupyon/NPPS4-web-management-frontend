@@ -1,0 +1,39 @@
+<script setup lang="ts">
+import { computed, onMounted } from 'vue'
+import { useRoute } from 'vue-router'
+import { languages, type Language } from '../members/catalog'
+import type { MemberIndex } from '../members/search'
+import MemberEditor from '../members/MemberEditor.vue'
+
+const props = defineProps<{ index: MemberIndex }>()
+const language = defineModel<Language>('language', { required: true })
+const route = useRoute()
+const card = props.index.byId.get(Number(route.params.unitId))
+const l = computed(() => props.index.texts[languages.indexOf(language.value)])
+onMounted(() => window.scrollTo(0, 0))
+</script>
+
+<template>
+  <div class="members editor-page" :lang="language">
+    <header class="line mb-4">
+      <router-link class="button is-small is-light" to="/members">← {{ l.t('返回图鉴') }}</router-link>
+      <h1 class="title is-5 mb-0">{{ l.t('卡片数值编辑') }}</h1>
+      <span class="tag is-info is-light">{{ l.t('本地草稿') }}</span>
+      <div class="select is-small ml-auto">
+        <select id="language" v-model="language" :aria-label="l.t('语言')">
+          <option value="zh-CN">简体中文</option><option value="ja">日本語</option><option value="en">English</option>
+        </select>
+      </div>
+    </header>
+    <MemberEditor v-if="card" :card="card" :data="index.data" :l="l" />
+    <p v-else class="panel-card" role="alert">{{ l.t('此编号没有对应卡片') }}</p>
+  </div>
+</template>
+
+<style scoped>
+.editor-page { max-width: 1250px; margin: auto; }
+header { flex-wrap: wrap; gap: .7rem; }
+@media (max-width: 600px) {
+  header h1 { order: 3; width: 100%; }
+}
+</style>

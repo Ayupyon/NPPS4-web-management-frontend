@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, ref, watch } from 'vue'
+import { draftKey } from './editor'
 import { artHost, kinds, number, type Card } from './catalog'
 import type { MemberIndex } from './search'
 import type { MemberText } from './text'
@@ -26,6 +27,13 @@ const pairCards = computed(() => pair.value?.ids.map(id => props.index.byId.get(
 const pairLabel = computed(() => pairCards.value.map(c => 'No.' + c.no + ' ' + props.l.name(c)).join(' × '))
 const zoom = ref<HTMLDialogElement>()
 const preview = ref({ url: '', alt: '' })
+const hasDraft = ref(false)
+function refreshDraft() {
+  try { hasDraft.value = !!localStorage.getItem(draftKey(props.card.id)) }
+  catch { hasDraft.value = false }
+}
+onActivated(refreshDraft)
+watch(() => props.card.id, refreshDraft, { immediate: true })
 
 const showImage = ref(false)
 function openPair() {
@@ -48,8 +56,12 @@ watch(() => props.card.id, async () => {
 </script>
 
 <template>
-  <div class="line mb-3">
+  <div class="line detail-head mb-3">
     <h2 class="panel-title mb-0">{{ l.t('卡片详情') }}</h2>
+    <router-link id="editMember" class="button is-small is-primary is-light"
+      :to="{ name: 'member-edit', params: { unitId: card.id } }">
+      {{ l.t(hasDraft ? '继续编辑' : '编辑数值') }}
+    </router-link>
     <span class="is-size-7 muted ml-auto">{{ number(position) }} / {{ number(total) }}</span>
     <button class="button is-small" :aria-label="l.t('上一张')" :disabled="position === 1" @click="emit('move', -1)">‹</button>
     <button class="button is-small" :aria-label="l.t('下一张')" :disabled="position === total" @click="emit('move', 1)">›</button>
@@ -152,6 +164,8 @@ watch(() => props.card.id, async () => {
 </template>
 
 <style scoped>
+.detail-head { gap: .4rem; flex-wrap: wrap; }
+.detail-head .button { padding-inline: .55rem; }
 .detail-scroll { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 .3rem .9rem; margin-inline: -.3rem; scrollbar-width: thin; }
 .stage { background: linear-gradient(145deg,var(--tint),var(--cream)); border-radius: 12px; padding: .75rem; text-align: center; }
 .art { position: relative; cursor: zoom-in; display: block; margin: auto; }

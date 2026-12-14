@@ -10,7 +10,7 @@ const route = useRoute()
 const onMonitor = computed(() => route.path.startsWith('/monitor'))
 const onSongs = computed(() => route.path.startsWith('/songs'))
 const onItems = computed(() => route.path.startsWith('/items'))
-const onMembers = computed(() => route.name === 'members')
+const onMembers = computed(() => route.path.startsWith('/members'))
 </script>
 
 <template>

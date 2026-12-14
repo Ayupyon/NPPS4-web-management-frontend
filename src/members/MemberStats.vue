@@ -7,8 +7,8 @@ import LevelControl from './LevelControl.vue'
 const props = defineProps<{ card: Card; data: Catalog; l: MemberText }>()
 const preset = ref(2)
 const custom = ref<number>()
-const skill = ref(1)
-const curve = ref(1)
+const skill = defineModel<number>('skillLevel', { default: 1 })
+const curve = defineModel<number>('curve', { default: 1 })
 const cap = computed(() => cardLevelCap(props.card, props.data))
 const level = computed(() => {
   const rows = props.card.stats

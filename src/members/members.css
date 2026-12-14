@@ -64,15 +64,15 @@
 .members .member-tile .muted { font-size: .75rem; }
 .members .member-tile strong { color: var(--ink); line-height: 1.7; }
 .members .empty { display: grid; justify-items: center; align-content: center; text-align: center; gap: .65rem; height: 100%; font-size: .9rem; }
-.members .table { --size: 34px; font-size: .82rem; white-space: nowrap; }
-.members .table thead { position: sticky; top: 0; background: var(--cream); z-index: 1; }
-.members .table td, .members .table th { vertical-align: middle; padding: .65rem .55rem; }
-.members .table tr[aria-selected=true] { background: var(--smile-soft); }
-.members .table tr { cursor: pointer; }
-.members .table td button { font-size: inherit; color: var(--ink); font-weight: 600; }
-.members .table small { display: block; color: var(--ink-soft); }
-.members .table td:last-child { white-space: normal; min-width: 14rem; }
-.members .table .symbol { display: none; }
+.members #results .table { --size: 34px; font-size: .82rem; white-space: nowrap; }
+.members #results .table thead { position: sticky; top: 0; background: var(--cream); z-index: 1; }
+.members #results .table td, .members #results .table th { vertical-align: middle; padding: .65rem .55rem; }
+.members #results .table tr[aria-selected=true] { background: var(--smile-soft); }
+.members #results .table tr { cursor: pointer; }
+.members #results .table td button { font-size: inherit; color: var(--ink); font-weight: 600; }
+.members #results .table small { display: block; color: var(--ink-soft); }
+.members #results .table td:last-child { white-space: normal; min-width: 14rem; }
+.members #results .table .symbol { display: none; }
 .members #pager { flex-wrap: wrap; justify-content: center; gap: .45rem 1rem; margin-top: .9rem; font-size: .78rem; }
 .members .pages { gap: .2rem; }
 .members .pagination-link { margin: 0; padding: .2rem; min-width: 1.85rem; height: 1.85rem; font-size: .8rem; }
