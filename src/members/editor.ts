@@ -1,4 +1,5 @@
 import type { Card, Catalog, StatRow } from './catalog'
+import type { GrowthDraft } from './growth'
 
 export type Group = 'stats' | 'skill' | 'leader'
 export interface Field {
@@ -82,9 +83,9 @@ export function previewEdits(card: Card, data: Catalog, changes: Changes) {
   return { card: updated, data: { ...data, skillLevels: { ...data.skillLevels, [card.sid]: levels } } }
 }
 
-export function readDraft(storage: Pick<Storage, 'getItem'>, id: number, fields: Field[]): Changes {
+export function readDraft(storage: Pick<Storage, 'getItem'>, id: number, fields: Field[]): { changes: Changes; growth?: unknown } {
   const raw = storage.getItem(draftKey(id))
-  if (raw === null) return {}
+  if (raw === null) return { changes: {} }
   const record = JSON.parse(raw)
   if (record?.unitId !== id || !record.changes || typeof record.changes !== 'object' || Array.isArray(record.changes)) {
     throw new Error('Invalid member draft')
@@ -98,10 +99,10 @@ export function readDraft(storage: Pick<Storage, 'getItem'>, id: number, fields:
     }
     if (value !== field.base) changes[key] = value
   }
-  return changes
+  return { changes, growth: record.growth }
 }
 
-export function writeDraft(storage: Pick<Storage, 'setItem' | 'removeItem'>, id: number, changes: Changes) {
-  if (Object.keys(changes).length) storage.setItem(draftKey(id), JSON.stringify({ unitId: id, changes }))
+export function writeDraft(storage: Pick<Storage, 'setItem' | 'removeItem'>, id: number, changes: Changes, growth?: GrowthDraft) {
+  if (growth || Object.keys(changes).length) storage.setItem(draftKey(id), JSON.stringify({ unitId: id, changes, growth }))
   else storage.removeItem(draftKey(id))
 }

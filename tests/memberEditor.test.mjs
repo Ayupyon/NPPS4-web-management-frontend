@@ -69,8 +69,8 @@ test('local storage is unit-specific, rejects corrupt changes and removes empty 
   }
   const edits = { 'stat.2': 5350, 'skill.1.1': 0 }
   writeDraft(store, nico.id, edits)
-  assert.deepEqual(readDraft(store, nico.id, fields), edits)
-  assert.deepEqual(readDraft(store, 127, fields), {})
+  assert.deepEqual(readDraft(store, nico.id, fields).changes, edits)
+  assert.deepEqual(readDraft(store, 127, fields).changes, {})
   writeDraft(store, nico.id, {})
   assert.equal(entries.size, 0)
   for (const invalid of ['{', '{"unitId":9,"changes":{}}', '{"unitId":132,"changes":{"rate":-1}}',

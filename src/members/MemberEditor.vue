@@ -7,6 +7,9 @@ import {
   type Changes, type Field, type Group,
 } from './editor'
 import type { MemberText } from './text'
+import { buildGrowth, cellEdits, defaultGrowth, modes, restoreGrowth, type CellEdit } from './growth'
+import GrowthEditor from './GrowthEditor.vue'
+import GrowthChart from './GrowthChart.vue'
 import MemberAvatar from './MemberAvatar.vue'
 import MemberStats from './MemberStats.vue'
 
@@ -20,11 +23,14 @@ const tabs: { id: Group; name: string }[] = [
 ]
 const group = ref<Group>('stats')
 const level = ref(1)
-const curve = ref(1)
 const showPreview = ref(false)
 const levels = card.sid ? data.skillLevels[card.sid] : []
 const top = card.stats[card.stats.length - 1][0]
 const cap = cardLevelCap(card, data)
+const presets = card.stats.map(row => row[0])
+const defaults = defaultGrowth(presets, cap)
+const settings = ref(defaultGrowth(presets, cap))
+const previewLevel = ref(top)
 const rank = ref(card.rank === 2 ? 1 : 0)
 const artFailed = ref(false)
 watch(rank, () => { artFailed.value = false })
@@ -32,22 +38,42 @@ const review = ref<HTMLDialogElement>()
 const storageError = ref<'read' | 'write'>()
 const saved = ref<Changes>({})
 const cleared = ref(false)
-try { saved.value = readDraft(localStorage, card.id, fields) }
-catch { storageError.value = 'read' }
+try {
+  const record = readDraft(localStorage, card.id, fields)
+  settings.value = restoreGrowth(record.growth, settings.value)
+  saved.value = record.changes
+} catch { storageError.value = 'read' }
 const edits = ref<Record<string, string>>(Object.fromEntries(Object.entries(saved.value).map(([key, n]) => [key, String(n)])))
 const result = computed(() => evaluateEdits(fields, edits.value))
 const changed = computed(() => fields.filter(f => result.value.invalid.has(f.key) || f.key in result.value.changes))
-const dirty = computed(() => !!result.value.invalid.size || fields.some(f => result.value.changes[f.key] !== saved.value[f.key]))
+const cells = computed(() => cellEdits(settings.value))
+const invalidCells = computed(() => new Set(cells.value.filter(c => c.value === null).map(c => c.key)))
+const invalid = computed(() => !!result.value.invalid.size || !!invalidCells.value.size)
+const layoutChanged = computed(() => settings.value.levels.join() !== defaults.levels.join())
+const growthCount = computed(() => cells.value.length + Number(layoutChanged.value))
+const changeCount = computed(() => changed.value.length + growthCount.value)
+const draftGrowth = computed(() => growthCount.value || changed.value.some(f => f.group === 'stats') ? settings.value : undefined)
+const growthSnapshot = computed(() => JSON.stringify(draftGrowth.value))
+const savedGrowth = ref(growthSnapshot.value)
+const dirty = computed(() => invalid.value || growthSnapshot.value !== savedGrowth.value
+  || fields.some(f => result.value.changes[f.key] !== saved.value[f.key]))
 const preview = computed(() => previewEdits(card, data, result.value.changes))
-const visible = computed(() => fields.filter(f => f.group === group.value && (!f.level || f.level === level.value)))
-const growth = computed(() => [...new Set([...card.stats.map(row => row[0]), cap])].map(lv => ({
-  lv, original: statsAt(card, data, lv, curve.value)!, edited: statsAt(preview.value.card, data, lv, curve.value)!,
-})))
+const visible = computed(() => group.value === 'stats' && settings.value.mode !== 'original' ? []
+  : fields.filter(f => f.group === group.value && (!f.level || f.level === level.value)))
+const rowsFor = (unit: Card) => Array.from({ length: cap }, (_, i) => statsAt(unit, data, i + 1, settings.value.curve)!)
+const originalRows = computed(() => rowsFor(card))
+const curves = computed(() => buildGrowth(rowsFor(preview.value.card), settings.value.levels, cells.value))
+const activeRows = computed(() => curves.value[settings.value.mode])
+const growth = computed(() => [...new Set([...defaults.levels, previewLevel.value])].sort((a, b) => a - b)
+  .map(lv => ({ lv, original: originalRows.value[lv - 1], edited: activeRows.value[lv - 1] })))
+function tabCount(id: Group) {
+  return changed.value.filter(f => f.group === id).length + (id === 'stats' ? growthCount.value : 0)
+}
 const status = computed(() => {
-  if (result.value.invalid.size) return t('请检查输入')
+  if (invalid.value) return t('请检查输入')
   if (dirty.value) return t('有未保存的更改')
   if (cleared.value) return t('已恢复原值')
-  return changed.value.length ? t('已保存至本机') : t('主数据 59.4')
+  return changeCount.value ? t('已保存至本机') : t('主数据 59.4')
 })
 
 function difference(f: Field) {
@@ -67,21 +93,32 @@ function errorText(f: Field) {
 function reveal(f: Field) {
   review.value?.close()
   group.value = f.group
+  if (f.group === 'stats') settings.value.mode = 'original'
   if (f.level) level.value = f.level
   nextTick(() => document.getElementById(f.key)?.focus())
+}
+function revealCell(cell?: CellEdit) {
+  review.value?.close()
+  group.value = 'stats'
+  settings.value.mode = cell?.mode ?? 'custom'
+  previewLevel.value = cell?.lv ?? 1
+  nextTick(() => document.getElementById(cell?.key ?? 'targetLevel')?.focus())
 }
 function reset() {
   if (window.confirm(t('确定将所有等级的数值恢复到原始版本吗？保存后将清除这张卡的本地草稿。'))) {
     edits.value = {}
+    settings.value = defaultGrowth(presets, cap)
+    previewLevel.value = top
   }
 }
 function save() {
-  if (!dirty.value || result.value.invalid.size) return
+  if (!dirty.value || invalid.value) return
   try {
-    writeDraft(localStorage, card.id, result.value.changes)
+    writeDraft(localStorage, card.id, result.value.changes, draftGrowth.value)
+    savedGrowth.value = growthSnapshot.value
     saved.value = { ...result.value.changes }
     storageError.value = undefined
-    cleared.value = !changed.value.length
+    cleared.value = !changeCount.value
   } catch { storageError.value = 'write' }
 }
 function confirmLeave() {
@@ -137,7 +174,8 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
         {{ l.tr('属性和技能预览', '能力値と特技', 'Stats and skill preview') }} {{ showPreview ? '▴' : '▾' }}
       </button>
       <div id="preview-values" :class="{ expanded: showPreview }">
-        <MemberStats v-model:skill-level="level" v-model:curve="curve" :card="preview.card" :data="preview.data" :l="l" />
+        <MemberStats v-model:skill-level="level" v-model:curve="settings.curve" v-model:preview-level="previewLevel"
+          :rows="activeRows" :card="preview.card" :data="preview.data" :l="l" />
       </div>
     </aside>
 
@@ -146,13 +184,16 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
         <nav class="line edit-tabs" :aria-label="t('编辑数值')">
           <button v-for="tab in tabs" :key="tab.id" :data-group="tab.id" :aria-pressed="group === tab.id" @click="group = tab.id">
             {{ t(tab.name) }}
-            <span v-if="changed.some(f => f.group === tab.id)" class="tag is-light"
-              :class="changed.some(f => f.group === tab.id && result.invalid.has(f.key)) ? 'is-danger' : 'is-primary'">
-              {{ changed.filter(f => f.group === tab.id).length }}
+            <span v-if="tabCount(tab.id)" class="tag is-light"
+              :class="(tab.id === 'stats' && invalidCells.size) || changed.some(f => f.group === tab.id && result.invalid.has(f.key)) ? 'is-danger' : 'is-primary'">
+              {{ tabCount(tab.id) }}
             </span>
           </button>
         </nav>
-        <div v-if="group === 'stats'" class="edit-context">
+        <GrowthEditor v-if="group === 'stats' && cap > 1" v-model="settings" v-model:preview="previewLevel"
+          :rows="curves" :defaults="defaults.levels" :invalid="invalidCells" :l="l"
+          :base-invalid="fields.some(f => f.group === 'stats' && result.invalid.has(f.key))" />
+        <div v-if="group === 'stats' && settings.mode === 'original'" class="edit-context">
           <h2 class="line panel-title mb-1">
             {{ t(top === 1 ? '基础属性' : '觉醒满级') }}
             <span class="tag is-primary is-light">Lv.{{ top }}</span>
@@ -173,7 +214,7 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
             <p class="mt-2">Lv.{{ level }} <span v-if="level > card.skillCap" class="tag is-light is-info">{{ t('临时提升') }}</span></p>
           </template>
         </div>
-        <div v-else class="edit-context">
+        <div v-else-if="group === 'leader'" class="edit-context">
           <h2 class="panel-title mb-1">{{ l.leaderName(card) || t(card.lead ? '主唱技能' : '无主唱技能') }}
             <small v-if="card.lid" class="muted">ID {{ card.lid }}</small>
           </h2>
@@ -206,13 +247,15 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
       <section v-if="group === 'stats' && growth.length > 1" class="panel-card growth">
         <div class="line mb-3">
           <h2 class="panel-title mb-0">{{ t('成长预览') }}</h2>
-          <span v-if="cap > 100" class="tag is-light ml-auto">Lv.101+ · {{ t('突破曲线') }} {{ curve }}</span>
+          <span v-if="cap > 100" class="tag is-light ml-auto">Lv.101+ · {{ t('突破曲线') }} {{ settings.curve }}</span>
         </div>
+        <GrowthChart v-model:preview="previewLevel" :original="originalRows" :rows="activeRows" :l="l"
+          :initial="attributes.indexOf(card.color)" />
         <div class="table-container">
           <table class="table is-fullwidth">
             <thead><tr><th>{{ t('等级') }}</th><th v-for="attr in attributes" :key="attr">{{ attr }}</th></tr></thead>
             <tbody>
-              <tr v-for="row in growth" :key="row.lv">
+              <tr v-for="row in growth" :key="row.lv" :class="{ selected: row.lv === previewLevel }">
                 <th>Lv.{{ row.lv }}</th>
                 <td v-for="(n, i) in row.edited" :key="i" :class="{ up: n > row.original[i], down: n < row.original[i] }">
                   <del v-if="n !== row.original[i]" class="muted">{{ number(row.original[i]) }}</del> {{ number(n) }}
@@ -237,14 +280,14 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
   </div>
 
   <footer class="sticky-save-bar line">
-    <span class="tag is-light" role="status" :class="result.invalid.size ? 'is-danger' : dirty ? 'is-warning' : changed.length ? 'is-success' : ''">
+    <span class="tag is-light" role="status" :class="invalid ? 'is-danger' : dirty ? 'is-warning' : changeCount ? 'is-success' : ''">
       {{ status }}
     </span>
-    <button class="button is-small is-ghost" :disabled="!changed.length" @click="review?.showModal()">
-      {{ t('查看改动') }} ({{ changed.length }})
+    <button class="button is-small is-ghost" :disabled="!changeCount" @click="review?.showModal()">
+      {{ t('查看改动') }} ({{ changeCount }})
     </button>
-    <button class="button is-small is-light ml-auto" :disabled="!changed.length" @click="reset">{{ t('恢复原值') }}</button>
-    <button id="saveDraft" class="button is-primary" :disabled="!dirty || !!result.invalid.size" @click="save">{{ t('保存草稿') }}</button>
+    <button class="button is-small is-light ml-auto" :disabled="!changeCount" @click="reset">{{ t('恢复原值') }}</button>
+    <button id="saveDraft" class="button is-primary" :disabled="!dirty || invalid" @click="save">{{ t('保存草稿') }}</button>
   </footer>
   <dialog ref="review" class="panel-card review" aria-labelledby="reviewTitle" @click.self="review?.close()">
     <div class="line mb-3">
@@ -255,6 +298,15 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
       <span>{{ label(f) }}</span>
       <span v-if="result.invalid.has(f.key)" class="ml-auto has-text-danger">{{ t('请检查输入') }}</span>
       <b v-else class="ml-auto">{{ f.base }} → {{ result.changes[f.key] }}</b> ›
+    </button>
+    <button v-if="layoutChanged" class="line review-link" @click="revealCell()">
+      <span>{{ t('关键等级') }}</span>
+      <b class="ml-auto">{{ settings.levels.join(' · ') }}</b> ›
+    </button>
+    <button v-for="cell in cells" :key="cell.key" class="line review-link" @click="revealCell(cell)">
+      <span>{{ t(modes[cell.mode]) }} · Lv.{{ cell.lv }} · {{ attributes[cell.col] }}</span>
+      <span v-if="cell.value === null" class="ml-auto has-text-danger">{{ t('请检查输入') }}</span>
+      <b v-else class="ml-auto">{{ curves[cell.mode === 'custom' ? 'original' : 'custom'][cell.lv - 1][cell.col] }} → {{ cell.value }}</b> ›
     </button>
   </dialog>
 </template>
@@ -291,6 +343,7 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
 .change { font-weight: 600; color: var(--ink-soft); }
 .up { color: #0a8150; }
 .down { color: #c7385d; }
+.growth tr.selected { background: #fff7fb; }
 .growth table { font-size: .86rem; table-layout: fixed; }
 .growth :is(th,td) { text-align: right; border-color: var(--border); padding: .48rem .6rem; vertical-align: middle; overflow-wrap: anywhere; }
 .growth th:first-child { width: 17%; text-align: left; white-space: nowrap; }
@@ -300,7 +353,7 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
 .leader h3 { font-size: .83rem; font-weight: 600; }
 .leader p:last-child { background: var(--smile-soft); border-radius: .55rem; padding: .75rem; }
 .review { width: min(95vw, 530px); }
-.review-link { width: 100%; text-align: left; border-top: 1px solid var(--border); padding: .85rem .45rem; font-size: .88rem; color: var(--ink); }
+.review-link { overflow-wrap: anywhere; width: 100%; text-align: left; border-top: 1px solid var(--border); padding: .85rem .45rem; font-size: .88rem; color: var(--ink); }
 .review-link:hover { background: var(--cream); }
 .sticky-save-bar { flex-wrap: wrap; }
 @media (max-width: 1023px) {
@@ -331,5 +384,11 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
   .growth del { display: block; margin-right: 0; font-size: .66rem; }
   .sticky-save-bar { padding: .6rem; gap: .3rem; }
   .sticky-save-bar .button { font-size: .77rem; padding-inline: .6rem; }
+}
+@media (max-width: 420px) {
+  .sticky-save-bar { display: grid; grid-template-columns: auto 1fr auto; gap: .3rem .45rem; }
+  .sticky-save-bar [role=status] { grid-column: 1 / 3; justify-self: start; }
+  .sticky-save-bar .is-ghost { grid-column: 3; justify-self: end; }
+  .sticky-save-bar #saveDraft { grid-column: 2 / 4; }
 }
 </style>

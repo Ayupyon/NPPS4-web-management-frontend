@@ -4,17 +4,19 @@ import { cardLevelCap, colors, effects, skillAt, statsAt, type Card, type Catalo
 import type { MemberText } from './text'
 import LevelControl from './LevelControl.vue'
 
-const props = defineProps<{ card: Card; data: Catalog; l: MemberText }>()
+const props = defineProps<{ card: Card; data: Catalog; l: MemberText; rows?: number[][] }>()
+const previewLevel = defineModel<number>('previewLevel')
 const preset = ref(2)
 const custom = ref<number>()
 const skill = defineModel<number>('skillLevel', { default: 1 })
 const curve = defineModel<number>('curve', { default: 1 })
 const cap = computed(() => cardLevelCap(props.card, props.data))
 const level = computed(() => {
+  if (previewLevel.value != null) return previewLevel.value
   const rows = props.card.stats
   return custom.value == null ? rows[Math.min(preset.value, rows.length - 1)][0] : Math.min(custom.value, cap.value)
 })
-const stats = computed(() => statsAt(props.card, props.data, level.value, curve.value)!)
+const stats = computed(() => props.rows?.[level.value - 1] ?? statsAt(props.card, props.data, level.value, curve.value)!)
 const stage = computed(() => {
   const i = props.card.stats.findIndex(row => row[0] === level.value)
   return props.l.t(['初始', props.card.rank === 2 ? '觉醒' : '未觉醒满级', '觉醒满级'][i] || '')
@@ -45,6 +47,10 @@ const skillInfo = computed(() => {
 })
 
 function setLevel(n: number, index?: number) {
+  if (previewLevel.value != null) {
+    previewLevel.value = n
+    return
+  }
   if (index !== undefined) preset.value = index
   custom.value = index === undefined ? n : undefined
 }
