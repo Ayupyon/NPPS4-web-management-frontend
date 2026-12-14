@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { artHost, cardLevelCap, effects, number, statsAt, triggers, type Card, type Catalog } from './catalog'
 import {
-  attributes, editableFields, evaluateEdits, previewEdits, readDraft, writeDraft,
+  attributes, changedSkillFields, editableFields, evaluateEdits, prepareSkillSync, previewEdits, readDraft, skillScope, writeDraft,
   type Changes, type Field, type Group,
 } from './editor'
 import type { MemberText } from './text'
@@ -12,6 +12,7 @@ import GrowthEditor from './GrowthEditor.vue'
 import GrowthChart from './GrowthChart.vue'
 import MemberAvatar from './MemberAvatar.vue'
 import MemberStats from './MemberStats.vue'
+import SkillTargets from './SkillTargets.vue'
 
 const props = defineProps<{ card: Card; data: Catalog; l: MemberText }>()
 // The router keys this component by path. Each unit owns a fresh edit session.
@@ -35,7 +36,13 @@ const rank = ref(card.rank === 2 ? 1 : 0)
 const artFailed = ref(false)
 watch(rank, () => { artFailed.value = false })
 const review = ref<HTMLDialogElement>()
-const storageError = ref<'read' | 'write'>()
+const scope = skillScope(card, data)
+const scopeLabel = computed(() => card.rarity + ' · ' + t(scope.promo ? '特典卡' : '非特典卡'))
+const syncSkills = ref(false)
+const syncDialog = ref<HTMLDialogElement>()
+const pending = shallowRef<ReturnType<typeof prepareSkillSync>>()
+const savedCount = ref(0)
+const storageError = ref<'read' | 'write' | 'sync'>()
 const saved = ref<Changes>({})
 const cleared = ref(false)
 try {
@@ -45,6 +52,8 @@ try {
 } catch { storageError.value = 'read' }
 const edits = ref<Record<string, string>>(Object.fromEntries(Object.entries(saved.value).map(([key, n]) => [key, String(n)])))
 const result = computed(() => evaluateEdits(fields, edits.value))
+const syncNeeded = computed(() => syncSkills.value && scope.cards.length > 1
+  && changedSkillFields(fields, saved.value, result.value.changes).length > 0)
 const changed = computed(() => fields.filter(f => result.value.invalid.has(f.key) || f.key in result.value.changes))
 const cells = computed(() => cellEdits(settings.value))
 const invalidCells = computed(() => new Set(cells.value.filter(c => c.value === null).map(c => c.key)))
@@ -72,6 +81,7 @@ function tabCount(id: Group) {
 const status = computed(() => {
   if (invalid.value) return t('请检查输入')
   if (dirty.value) return t('有未保存的更改')
+  if (savedCount.value) return t('已保存至本机') + ' · ' + props.l.count(savedCount.value)
   if (cleared.value) return t('已恢复原值')
   return changeCount.value ? t('已保存至本机') : t('主数据 59.4')
 })
@@ -110,19 +120,35 @@ function revealCell(cell?: CellEdit) {
 function reset() {
   if (window.confirm(t('确定将所有等级的数值恢复到原始版本吗？保存后将清除这张卡的本地草稿。'))) {
     edits.value = {}
+    syncSkills.value = false
+    savedCount.value = 0
     settings.value = defaultGrowth(presets, cap)
     previewLevel.value = top
   }
 }
 function save() {
   if (!dirty.value || invalid.value) return
+  if (syncNeeded.value) {
+    try {
+      pending.value = prepareSkillSync(localStorage, card, data, saved.value, result.value.changes, draftGrowth.value)
+      syncDialog.value?.showModal()
+    } catch { storageError.value = 'sync' }
+    return
+  }
+  finishSave()
+}
+function finishSave(plan?: ReturnType<typeof prepareSkillSync>) {
   try {
-    writeDraft(localStorage, card.id, result.value.changes, draftGrowth.value)
+    if (plan) plan.apply()
+    else writeDraft(localStorage, card.id, result.value.changes, draftGrowth.value)
+    savedCount.value = plan?.cards.length ?? 0
+    syncSkills.value = false
     savedGrowth.value = growthSnapshot.value
     saved.value = { ...result.value.changes }
     storageError.value = undefined
     cleared.value = !changeCount.value
-  } catch { storageError.value = 'write' }
+  } catch { storageError.value = plan ? 'sync' : 'write' }
+  finally { syncDialog.value?.close() }
 }
 function confirmLeave() {
   return !dirty.value || window.confirm(t('当前有未保存的修改，确定离开吗？'))
@@ -210,6 +236,26 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
           <p v-if="card.sid && !visible.length">{{ t(effects[card.effect]) }} · {{ t('该技能没有可编辑的参数。') }}</p>
           <template v-else-if="card.sid">
             <p>{{ t(effects[card.effect]) }} · {{ t(triggers[card.trigger]) }} · {{ l.tr('仅修改所选等级', '選択したレベルのみ変更', 'Only this level changes') }}</p>
+            <section v-if="scope.shared" class="scope mt-3">
+              <div class="line choices" role="radiogroup" :aria-label="t('修改范围')">
+                <b>{{ t('修改范围') }}</b>
+                <label>
+                  <input v-model="syncSkills" name="skill-scope" type="radio" :value="false" />
+                  {{ t('仅当前卡片') }}
+                </label>
+                <label :class="{ muted: scope.cards.length === 1 }">
+                  <input id="syncSkills" v-model="syncSkills" name="skill-scope" type="radio" :value="true"
+                    :disabled="scope.cards.length === 1" aria-controls="skill-recipients" />
+                  {{ t('同步修改') }} · {{ t('技能 ID') }} {{ card.sid }} · {{ scopeLabel }}
+                  <strong v-if="scope.cards.length > 1">({{ l.count(scope.cards.length) }})</strong>
+                </label>
+              </div>
+              <p v-if="scope.cards.length === 1" class="mt-1">{{ t('没有同时满足技能 ID、稀有度和特典身份的其他卡片。') }}</p>
+              <div v-else-if="syncSkills" id="skill-recipients" class="mt-2">
+                <p class="mb-2">{{ t('仅同步本次修改的技能参数，其他等级和属性保持原值。') }}</p>
+                <SkillTargets :cards="scope.cards" :l="l" />
+              </div>
+            </section>
             <div class="line level-list mt-3" :aria-label="t('技能等级')">
               <button v-for="(_, i) in levels" :key="i" class="button is-small" :class="{
                 'is-primary': level === i + 1, boosted: i >= card.skillCap, edited: changed.some(f => f.level === i + 1),
@@ -278,6 +324,7 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
       <p class="muted is-size-7">{{ l.tr('草稿仅保存在当前浏览器，图鉴原值和服务器数据保持不变。', '下書きはこのブラウザにのみ保存されます。図鑑とサーバーのデータは変わりません。', 'Drafts stay in this browser. The catalog and server data remain unchanged.') }}</p>
       <p v-if="storageError" class="notification is-danger is-light" role="alert">
         {{ storageError === 'read' ? l.tr('无法读取草稿，已显示原始数值。', '下書きを読み込めず、元の値を表示しています。', 'Could not read the draft. Showing original values.')
+          : storageError === 'sync' ? t('同步失败，请检查草稿是否有变化及浏览器存储空间。')
           : l.tr('草稿保存失败。请检查浏览器存储权限或剩余空间。', '下書きを保存できません。ブラウザの権限と空き容量を確認してください。', 'Save failed. Check storage permissions and available space.') }}
       </p>
     </div>
@@ -291,8 +338,35 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
       {{ t('查看改动') }} ({{ changeCount }})
     </button>
     <button class="button is-small is-light ml-auto" :disabled="!changeCount" @click="reset">{{ t('恢复原值') }}</button>
-    <button id="saveDraft" class="button is-primary" :disabled="!dirty || invalid" @click="save">{{ t('保存草稿') }}</button>
+    <button id="saveDraft" class="button is-primary" :disabled="!dirty || invalid" @click="save">
+      {{ syncNeeded ? t('同步保存') + ' (' + scope.cards.length + ')' : t('保存草稿') }}
+    </button>
   </footer>
+  <dialog ref="syncDialog" class="panel-card confirm-sync" aria-labelledby="syncTitle"
+    @close="pending = undefined" @click.self="syncDialog?.close()">
+    <template v-if="pending">
+      <div class="line mb-2">
+        <h2 id="syncTitle" class="panel-title mb-0">{{ t('确认同步技能') }} · {{ l.count(pending.cards.length) }}</h2>
+        <button class="delete ml-auto" :aria-label="t('关闭')" @click="syncDialog?.close()"></button>
+      </div>
+      <p class="muted mb-2">{{ l.skill(card) }} · ID {{ card.sid }} · {{ scopeLabel }}</p>
+      <SkillTargets :cards="pending.cards" :l="l" :overwrites="pending.overwrites" />
+      <p v-if="pending.overwrites.size" class="has-text-danger mt-2">
+        {{ t('将覆盖已有修改') }} · {{ l.count(pending.overwrites.size) }}
+      </p>
+      <div class="sync-fields mt-3">
+        <div v-for="f in pending.fields" :key="f.key" class="line">
+          <span>{{ label(f) }}</span>
+          <b class="ml-auto">{{ saved[f.key] ?? f.base }} → {{ result.changes[f.key] ?? f.base }}</b>
+        </div>
+      </div>
+      <p class="muted mt-3">{{ l.tr('仅同步上列技能参数到本机草稿。其他修改仅保存在当前卡。', '上記の特技項目のみをこの端末の下書きに同期します。ほかの変更は現在のカードだけに保存します。', 'Only the listed skill fields sync to local drafts. Other changes stay on the current card.') }}</p>
+      <div class="line mt-4">
+        <button class="button is-light ml-auto" @click="syncDialog?.close()">{{ t('取消') }}</button>
+        <button id="confirmSync" class="button is-primary" @click="pending && finishSave(pending)">{{ t('同步保存') }}</button>
+      </div>
+    </template>
+  </dialog>
   <dialog ref="review" class="panel-card review" aria-labelledby="reviewTitle" @click.self="review?.close()">
     <div class="line mb-3">
       <h2 id="reviewTitle" class="panel-title mb-0">{{ t('查看改动') }} · No.{{ card.no }}</h2>
@@ -331,6 +405,15 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
 .edit-context { padding-block: 1.15rem; }
 .edit-context p, .edit-context small { color: var(--ink-soft); font-size: .82rem; font-weight: 400; }
 .level-list { flex-wrap: wrap; gap: .35rem; }
+.scope { background: var(--cream); border: 1px solid var(--border); border-radius: .65rem; padding: .8rem; }
+.choices { flex-wrap: wrap; gap: .5rem 1.2rem; font-size: .85rem; }
+.choices label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .38rem; cursor: pointer; }
+.choices label:has(:checked), .choices strong { color: #b72462; }
+.choices label:has(:disabled) { cursor: default; }
+.confirm-sync { width: min(95vw, 720px); font-size: .86rem; }
+.sync-fields { max-height: 18vh; overflow-y: auto; }
+.sync-fields .line { padding: .42rem; border-bottom: 1px solid var(--border); }
+.sync-fields b { white-space: nowrap; }
 .level-list button { min-width: 2rem; padding-inline: .4rem; }
 .level-list .edited::after { content: ''; position: absolute; width: 7px; height: 7px; border-radius: 50%; right: -3px; top: -3px; background: var(--cool); }
 .edit-row { display: grid; grid-template-columns: 1.35fr 1fr 1.35fr .9fr 2rem; gap: .25rem .85rem; align-items: center; padding: .7rem 1rem; font-size: .9rem; overflow-wrap: anywhere; }

@@ -89,8 +89,11 @@ export function previewEdits(card: Card, data: Catalog, changes: Changes) {
   return { card: updated, data: { ...data, skillLevels: { ...data.skillLevels, [card.sid]: levels } } }
 }
 
-export function readDraft(storage: Pick<Storage, 'getItem'>, id: number, fields: Field[]): { changes: Changes; growth?: unknown } {
-  const raw = storage.getItem(draftKey(id))
+export function readDraft(storage: Pick<Storage, 'getItem'>, id: number, fields: Field[]) {
+  return decodeDraft(storage.getItem(draftKey(id)), id, fields)
+}
+
+function decodeDraft(raw: string | null, id: number, fields: Field[]): { changes: Changes; growth?: unknown } {
   if (raw === null) return { changes: {} }
   const record = JSON.parse(raw)
   if (record?.unitId !== id || !record.changes || typeof record.changes !== 'object' || Array.isArray(record.changes)) {
@@ -110,7 +113,76 @@ export function readDraft(storage: Pick<Storage, 'getItem'>, id: number, fields:
   return { changes, growth: record.growth }
 }
 
+type DraftStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
+function encodeDraft(id: number, changes: Changes, growth?: unknown) {
+  return growth || Object.keys(changes).length ? JSON.stringify({ unitId: id, changes, growth }) : null
+}
+function putRaw(storage: Pick<Storage, 'setItem' | 'removeItem'>, key: string, value: string | null) {
+  if (value === null) storage.removeItem(key)
+  else storage.setItem(key, value)
+}
 export function writeDraft(storage: Pick<Storage, 'setItem' | 'removeItem'>, id: number, changes: Changes, growth?: GrowthDraft) {
-  if (growth || Object.keys(changes).length) storage.setItem(draftKey(id), JSON.stringify({ unitId: id, changes, growth }))
-  else storage.removeItem(draftKey(id))
+  putRaw(storage, draftKey(id), encodeDraft(id, changes, growth))
+}
+
+export function skillScope(card: Card, data: Catalog) {
+  const promo = card.kind === 3
+  const peers = card.sid && card.trigger
+    ? data.cards.filter(c => c.id !== card.id && c.sid === card.sid) : []
+  const matching = peers.filter(c => c.rarity === card.rarity && (c.kind === 3) === promo)
+    .sort((a, b) => a.no - b.no)
+  return { shared: peers.length > 0, promo, cards: [card, ...matching] }
+}
+
+export function changedSkillFields(fields: Field[], saved: Changes, changes: Changes) {
+  return fields.filter(f => f.group === 'skill' && saved[f.key] !== changes[f.key])
+}
+
+// Build a reviewable snapshot. Only skill fields touched since the last save
+// propagate, including a change back to the master value.
+export function prepareSkillSync(storage: DraftStorage, card: Card, data: Catalog,
+  saved: Changes, changes: Changes, growth?: GrowthDraft) {
+  const { cards } = skillScope(card, data)
+  const fields = changedSkillFields(editableFields(card, data), saved, changes)
+  if (cards.length < 2 || !fields.length) throw new Error('No shared skill changes')
+  const overwrites = new Set<number>()
+  const writes = cards.map(target => {
+    const key = draftKey(target.id)
+    const before = storage.getItem(key)
+    const targetFields = editableFields(target, data)
+    const old = decodeDraft(before, target.id, targetFields)
+    if (target.id === card.id) {
+      if (targetFields.some(f => old.changes[f.key] !== saved[f.key])) throw new Error('Stale source draft')
+      return { key, before, after: encodeDraft(target.id, changes, growth) }
+    }
+    const merged = { ...old.changes }
+    for (const f of fields) {
+      const value = changes[f.key]
+      if (merged[f.key] === value) continue
+      if (merged[f.key] !== undefined) overwrites.add(target.id)
+      if (value === undefined) delete merged[f.key]
+      else merged[f.key] = value
+    }
+    const after = encodeDraft(target.id, merged, old.growth)
+    decodeDraft(after, target.id, targetFields)
+    return { key, before, after }
+  })
+  return {
+    cards, fields, overwrites,
+    apply() {
+      if (writes.some(w => storage.getItem(w.key) !== w.before)) throw new Error('Draft changed during review')
+      const done: typeof writes = []
+      try {
+        for (const w of writes) {
+          if (w.before === w.after) continue
+          putRaw(storage, w.key, w.after)
+          done.push(w)
+        }
+      } catch (error) {
+        // localStorage has no multi-key transaction. Restore the previous values in reverse order.
+        for (const w of done.reverse()) putRaw(storage, w.key, w.before)
+        throw error
+      }
+    },
+  }
 }
