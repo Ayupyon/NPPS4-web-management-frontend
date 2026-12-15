@@ -42,7 +42,7 @@ test('free crop covers the card with bounded, resolution-independent pans', () =
   assert.deepEqual(pan(crop,512,1440,1,-2), { ...crop, y:1 })
   const moved = pan({ ...crop, zoom:200 },512,720,-.25,.5)
   assert.deepEqual(sourceRect(512,720,moved), { x:192, y:0, width:256, height:360 })
-  for (const [w,h] of [[1,1],[8192,1],[1,8192],[3167,300],[3024,4032]]) {
+  for (const [w,h] of [[1,1],[16384,1],[1,16384],[3167,300],[3024,4032],[12000,6000]]) {
     for (const zoom of [100,137,500]) {
       const frame = pan({ ...crop, zoom },w,h,200,-200)
       const rect = sourceRect(w,h,frame)

@@ -356,7 +356,7 @@ async function submit() {
               :frame="form.frames.awakened" :hint="tr('默认沿用通常卡面','未設定なら通常画像を使用','Defaults to normal art')" @busy="uploading=$event"
               @change="(data,next)=>changeImage('awakened',data,next)" @select="selectImage('awakened',$event)" />
           </div>
-          <p class="muted mt-2">PNG · ≤ 20 MiB · {{tr('每边最多 8192 像素。自由裁切保留原图，可在预览中拖动、缩放。','各辺8192pxまで。元画像を保持し、プレビューで移動・拡大できます。','Up to 8192 px per side. Free crop keeps the original. Drag and zoom in the preview.')}}</p>
+          <p class="muted mt-2">PNG · ≤ 20 MiB · {{tr('自由裁切不限原图像素尺寸，可在预览中拖动、缩放。','自由切り抜きは元画像のサイズ制限なし。プレビューで移動・拡大できます。','Free crop has no source pixel limit. Drag and zoom in the preview.')}}</p>
         </div>
       </section>
 

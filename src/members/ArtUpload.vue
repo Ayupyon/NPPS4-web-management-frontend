@@ -56,12 +56,7 @@ async function upload(file?: File, next = mode.value) {
     if (bytes.length < 29 || ![137,80,78,71,13,10,26,10].every((n,i) => bytes[i] === n)) throw Error()
     const header = new DataView(bytes.buffer)
     const w = header.getUint32(16), h = header.getUint32(20)
-    if (!w || !h || Math.max(w, h) > 8192) throw Error()
-    const channels = [1,0,3,1,2,0,4][bytes[25]]
-    if ((1 + Math.ceil(w * channels * bytes[24] / 8)) * h > 64 * 1024 ** 2) {
-      error.value = props.l.tr('PNG 解压后超过 64 MiB，请缩小原图。','展開後64 MiBを超えます。','Decoded PNG exceeds 64 MiB.')
-      return
-    }
+    if (!w || !h) throw Error()
     if (next === 'fixed' && (w !== cardWidth || h !== cardHeight)) {
       pending.value = file
       error.value = w + ' × ' + h + ' · ' + props.l.tr('固定尺寸需要 512 × 720。','固定サイズは 512 × 720 です。','Fixed size requires 512 × 720.')
@@ -79,7 +74,7 @@ async function upload(file?: File, next = mode.value) {
     choice.value = next
     emit('change', data, next === 'crop' ? centered() : { mode: 'fixed' })
   } catch {
-    error.value = props.l.tr('请选用有效的 PNG，每边不超过 8192 像素。','有効なPNG画像を選択してください。','Choose a valid PNG up to 8192 px per side.')
+    error.value = props.l.tr('浏览器无法读取这张图片，请检查 PNG 文件。','PNG画像を読み込めませんでした。','The browser could not read this PNG.')
   } finally { emit('busy', false) }
 }
 function measure(event: Event) {
