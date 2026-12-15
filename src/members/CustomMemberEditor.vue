@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { artwork } from '../api/customMembers'
+import { memberDestination } from '../api/members'
 import { cardLevelCap, colors, kindOrder, kinds, rarities, statsAt, type Card } from './catalog'
 import { activeSlot, customCard, defaults, growthBase, imagePrefix, keepAwakenedArt, kindProfile, planPreset, type Slot } from './custom'
 import { centered, type Frame } from './customCrop'
@@ -492,7 +493,12 @@ async function submit() {
     </div>
     <p>{{t('卡片技能')}} · {{previewText.skill(unit) || t('无技能')}} · {{typeLabel(unit,l)}}</p>
     <p>{{t('主唱技能')}} · {{l.leader(preview.card)}}</p>
-    <p class="muted my-3">{{tr('配置与原画将一起提交至 static-resources，游戏数据库保持不变。','設定と画像を static-resources に保存します。','Commit configuration and artwork to static-resources. Game data stays unchanged.')}}</p>
+    <div class="muted my-3">
+      <b class="member-destination">{{memberDestination(repository, 'units/custom.json')}}</b>
+      <p>{{tr('配置和图片将一起提交，游戏数据库保持不变。公开仓库中的原图和裁切图对所有人可见。',
+        '設定と画像をまとめて保存します。ゲームデータは変更されません。公開リポジトリでは元画像と切り抜き画像も公開されます。',
+        'Commit settings and artwork together. Game data stays unchanged. In a public repository, anyone can view the originals and crops.')}}</p>
+    </div>
     <div class="line">
       <button class="button is-light ml-auto" :disabled="busy" @click="review?.close()">{{t('取消')}}</button>
       <button class="button is-primary" id="confirmMember" :class="{'is-loading':busy}" :disabled="busy" @click="submit">

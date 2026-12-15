@@ -13,6 +13,7 @@
 .members .attr { background: var(--tint); color: var(--ink); }
 .members :where(.line) { display: flex; gap: .55rem; align-items: center; }
 .members .muted { color: var(--ink-soft); }
+.members .member-destination { display: block; overflow-wrap: anywhere; margin-bottom: .3rem; }
 .members .cut { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; display: block; min-width: 0; }
 .members input { accent-color: var(--smile); }
 .members :is(.level-row, .level-list) .button {

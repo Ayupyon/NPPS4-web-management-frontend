@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { ApiError } from '../api/client'
-import { loadOverrides, saveOverride, type OverrideSnapshot } from '../api/members'
+import { loadOverrides, memberDestination, saveOverride, type OverrideSnapshot } from '../api/members'
 import { artHost, cardLevelCap, effects, number, statsAt, triggers, type Card, type Catalog } from './catalog'
 import {
   attributes, changedSkillFields, draftKey, editableFields, evaluateEdits, previewEdits, skillScope,
@@ -548,7 +548,7 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
       </div>
       <p class="muted mb-2">{{ l.skill(card) || t('无技能') }} · ID {{ card.sid ?? '—' }} · {{ scopeLabel }}</p>
       <div v-if="confirmRepository" class="repository-note">
-        <b>static-resources / units/overrides.json · {{repository?.base_commit_sha.slice(0,8)}}</b>
+        <b class="member-destination">{{memberDestination(repository, 'units/overrides.json')}}</b>
         <p>{{pending.source ? l.tr('更新本卡完整配置，保留其他卡独立属性。','この部員の設定を更新します。','Replace this card’s configuration.') : l.tr('移除此卡的覆盖配置，恢复原版。','設定を削除して元に戻します。','Remove this override and restore original values.')}}</p>
         <p>{{l.tr('提交到仓库，不会直接修改游戏数据库。','ゲームデータは直接変更されません。','This commit does not directly update game databases.')}}</p>
       </div>

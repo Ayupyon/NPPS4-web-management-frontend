@@ -9,8 +9,19 @@ export interface MemberOverride {
   skillTemplate?: { sid: number; effect: number; trigger: number }
 }
 
-export interface OverrideSnapshot {
+export interface MemberRevision {
   base_commit_sha: string
+  target?: { repo: string; branch: string; path: string }
+}
+
+export function memberDestination(snapshot: MemberRevision | undefined, fallback: string) {
+  const target = snapshot?.target
+  const destination = target ? [target.repo, target.branch, target.path] : ['static-resources', fallback]
+  if (snapshot) destination.push(snapshot.base_commit_sha.slice(0, 8))
+  return destination.join(' · ')
+}
+
+export interface OverrideSnapshot extends MemberRevision {
   document: {
     schema_version: 1
     base_client_version: '59.4'
