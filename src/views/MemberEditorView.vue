@@ -18,7 +18,7 @@ onMounted(() => window.scrollTo(0, 0))
     <header class="line mb-4">
       <router-link class="button is-small is-light" to="/members">← {{ l.t('返回图鉴') }}</router-link>
       <h1 class="title is-5 mb-0">{{ l.t('卡片数值编辑') }}</h1>
-      <span class="tag is-info is-light">{{ l.t('本地草稿') }}</span>
+      <span class="tag is-info is-light">{{ l.tr('社员配置','部員設定','Member configuration') }} · 59.4</span>
       <div class="select is-small ml-auto">
         <select id="language" v-model="language" :aria-label="l.t('语言')">
           <option value="zh-CN">简体中文</option><option value="ja">日本語</option><option value="en">English</option>

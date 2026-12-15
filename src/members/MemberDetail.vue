@@ -1,13 +1,19 @@
 <script setup lang="ts">
 import { computed, nextTick, onActivated, ref, watch } from 'vue'
-import { editableFields, readDraft } from './editor'
-import { artHost, kinds, number, type Card } from './catalog'
+import type { MemberOverride } from '../api/members'
+import { draftKey, previewEdits } from './editor'
+import { artHost, cardLevelCap, kinds, number, statsAt, type Card } from './catalog'
+import { buildGrowth, cellEdits, defaultGrowth, restoreGrowth } from './growth'
+import { createLibrary } from './skillTemplates'
 import type { MemberIndex } from './search'
 import type { MemberText } from './text'
 import MemberStats from './MemberStats.vue'
 import MemberAvatar from './MemberAvatar.vue'
 
-const props = defineProps<{ card: Card; index: MemberIndex; position: number; total: number; l: MemberText }>()
+const props = defineProps<{
+  card: Card; index: MemberIndex; position: number; total: number; l: MemberText
+  override?: MemberOverride; unavailable?: boolean
+}>()
 const emit = defineEmits<{ move: [step: number]; close: []; album: [id: number] }>()
 const rank = defineModel<number>('rank', { required: true })
 const scroll = ref<HTMLElement>()
@@ -16,6 +22,28 @@ const artId = computed(() => props.card.art[rank.value])
 const src = computed(() => artHost + 'card/v4/' + artId.value + '.png')
 const two = computed(() => props.card.art[0] !== props.card.art[1])
 const data = props.index.data
+const library = createLibrary(data)
+const original = ref(false)
+const curve = ref(1)
+watch(() => [props.card.id, props.override], () => {
+  original.value = false
+  curve.value = props.override?.growth?.curve ?? 1
+}, { immediate: true })
+const configured = computed(() => {
+  if (!props.override) return
+  try {
+    const card = props.card
+    const record = library.decode(card, JSON.stringify(props.override))
+    const model = library.resolve(card, record.sid)
+    const preview = previewEdits(model.card, model.data, record.changes)
+    const cap = cardLevelCap(card, data)
+    const growth = restoreGrowth(record.growth, defaultGrowth(card.stats.map(row => row[0]), cap))
+    const base = Array.from({ length: cap }, (_, i) => statsAt(preview.card, data, i + 1, curve.value)!)
+    const rows = buildGrowth(base, growth.levels, cellEdits(growth))[growth.mode]
+    return { ...preview, rows }
+  } catch { return undefined }
+})
+const display = computed(() => !original.value && configured.value || { card: props.card, data, rows: undefined })
 const pairDialog = ref<HTMLDialogElement>()
 const pairRank = ref(0)
 const pairError = ref(false)
@@ -30,8 +58,8 @@ const preview = ref({ url: '', alt: '' })
 const hasDraft = ref(false)
 function refreshDraft() {
   try {
-    const record = readDraft(localStorage, props.card.id, editableFields(props.card, data))
-    hasDraft.value = !!record.growth || Object.keys(record.changes).length > 0
+    const record = library.decode(props.card, localStorage.getItem(draftKey(props.card.id)))
+    hasDraft.value = record.sid !== (props.card.sid ?? 0) || !!record.growth || Object.keys(record.changes).length > 0
   } catch { hasDraft.value = false }
 }
 onActivated(refreshDraft)
@@ -106,11 +134,18 @@ watch(() => props.card.id, async () => {
         {{ l.t('小队') }} <b>{{ l.t(card.sub || '无小队标签') }}</b>
         <span class="tag ml-auto" :class="{ 'is-info is-light': card.subSource === '补充分类' }">{{ l.t(card.subSource) }}</span>
       </div>
-      <MemberStats :card="card" :data="data" :l="l" />
+      <div v-if="configured" class="buttons has-addons range-tabs mt-3 mb-0">
+        <button id="showOverride" class="button is-small" :class="{'is-active': !original}" @click="original = false">
+          {{l.tr('覆盖配置','上書き設定','Overrides')}}</button>
+        <button id="showOriginal" class="button is-small" :class="{'is-active': original}" @click="original = true">
+          {{l.tr('原版数据','元のデータ','Original')}}</button>
+      </div>
+      <p v-else-if="unavailable || override" class="muted mt-2">{{l.tr('覆盖配置不可用，当前显示原版。','元のデータを表示しています。','Overrides unavailable. Showing original values.')}}</p>
+      <MemberStats v-model:curve="curve" :card="display.card" :data="display.data" :rows="display.rows" :l="l" />
       <section>
         <div class="line"><h3>{{ l.t('主唱技能') }}</h3><span v-if="card.lid" class="ml-auto muted">ID {{ card.lid }}</span></div>
         <b>{{ l.leaderName(card) }}</b>
-        <p id="leaderEffect">{{ l.leader(card).replace(/＋/g, '\n＋') }}</p>
+          <p id="leaderEffect">{{ l.leader(display.card).replace(/＋/g, '\n＋') }}</p>
       </section>
       <section>
         <h3>{{ l.t('社员资料') }}</h3>

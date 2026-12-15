@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onActivated, onDeactivated, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onDeactivated, ref, shallowRef, watch } from 'vue'
+import { loadOverrides, type OverrideSnapshot } from '../api/members'
 import {
   colors, common, defaultFilters, defaultKinds, directKey, effects, kinds, labels, languages, matches,
   pageNumbers, sortCards, words, type Card, type Facet, type Filters, type Language,
@@ -11,6 +12,21 @@ import MemberDetail from './MemberDetail.vue'
 import MemberPicker from './MemberPicker.vue'
 
 const props = defineProps<{ index: MemberIndex }>()
+const overrides = shallowRef<OverrideSnapshot>()
+const unavailable = ref(false)
+let requestId = 0
+async function refreshOverrides() {
+  if (location.protocol === 'file:') return
+  const id = ++requestId
+  unavailable.value = false
+  overrides.value = undefined
+  try {
+    const latest = await loadOverrides()
+    if (id === requestId) overrides.value = latest
+  } catch {
+    if (id === requestId) unavailable.value = true
+  }
+}
 const language = defineModel<Language>('language', { required: true })
 const l = computed(() => props.index.texts[languages.indexOf(language.value)])
 const t = (text: string) => l.value.t(text)
@@ -182,11 +198,13 @@ function keydown(e: KeyboardEvent) {
 const widths = ['(max-width: 1150px)', '(max-width: 800px)'].map(q => matchMedia(q))
 function closeDrawer() { drawer.value = undefined }
 onActivated(() => {
+  void refreshOverrides()
   if (drawer.value && !widths[0].matches) closeDrawer()
   document.addEventListener('keydown', keydown)
   widths.forEach(w => w.addEventListener('change', closeDrawer))
 })
 onDeactivated(() => {
+  requestId++
   document.removeEventListener('keydown', keydown)
   widths.forEach(w => w.removeEventListener('change', closeDrawer))
 })
@@ -304,6 +322,7 @@ onDeactivated(() => {
       </section>
       <aside id="detail" class="panel-card" :class="{ open: drawer === 'detail' }" :aria-label="t('卡片详情')" :inert="drawer === 'filters'">
         <MemberDetail v-if="selected" v-model:rank="rank" :index="index" :l="l" :card="selected" :position="position + 1"
+          :override="overrides?.document.overrides[selected.id]" :unavailable="unavailable"
           :total="found.length" @move="move" @album="album" @close="closeDrawer" />
         <p v-else class="empty muted">{{ t('请选择一张卡片') }}</p>
       </aside>

@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
+import { ApiError } from '../api/client'
+import { loadOverrides, saveOverride, type OverrideSnapshot } from '../api/members'
 import { artHost, cardLevelCap, effects, number, statsAt, triggers, type Card, type Catalog } from './catalog'
 import {
-  attributes, changedSkillFields, editableFields, evaluateEdits, prepareSkillSync, previewEdits, readDraft, skillScope, writeDraft,
+  attributes, changedSkillFields, draftKey, editableFields, evaluateEdits, previewEdits, skillScope,
   type Changes, type Field, type Group,
 } from './editor'
 import type { MemberText } from './text'
@@ -13,19 +15,35 @@ import GrowthChart from './GrowthChart.vue'
 import MemberAvatar from './MemberAvatar.vue'
 import MemberStats from './MemberStats.vue'
 import SkillTargets from './SkillTargets.vue'
+import SkillTypeDialog from './SkillTypeDialog.vue'
+import SkillComparison from './SkillComparison.vue'
+import { canChoose, createLibrary, isSkill, typeLabel } from './skillTemplates'
 
 const props = defineProps<{ card: Card; data: Catalog; l: MemberText }>()
 // The router keys this component by path. Each unit owns a fresh edit session.
 const { card, data } = props
 const t = (key: string) => props.l.t(key)
-const fields = editableFields(card, data)
+const library = createLibrary(data)
+const originalSid = card.sid ?? 0
+const savedSid = ref(originalSid)
+const templateSid = ref(originalSid)
+const typeDialog = ref(false)
+const skillModel = computed(() => library.resolve(card,templateSid.value))
+const unit = computed(() => skillModel.value.card)
+const source = computed(() => library.skills.get(templateSid.value))
+const fields = computed(() => editableFields(unit.value,skillModel.value.data))
+const typeEdited = computed(() => templateSid.value !== originalSid)
+const typeDirty = computed(() => templateSid.value !== savedSid.value)
+const typeTitle = computed(() => props.l.tr('技能类型','特技タイプ','Skill type'))
+const typeLabelFor = (sid:number) => typeLabel(library.resolve(card,sid).card,props.l) + (sid?' · ID '+sid:'')
+const remembered = new Map<number,Record<string,string>>()
 const tabs: { id: Group; name: string }[] = [
   { id: 'stats', name: '基础属性' }, { id: 'skill', name: '卡片技能' }, { id: 'leader', name: '主唱技能' },
 ]
 const group = ref<Group>('stats')
 const level = ref(1)
 const showPreview = ref(false)
-const levels = card.sid ? data.skillLevels[card.sid] : []
+const levels = computed(() => data.skillLevels[templateSid.value] ?? [])
 const top = card.stats[card.stats.length - 1][0]
 const cap = cardLevelCap(card, data)
 const presets = card.stats.map(row => row[0])
@@ -40,35 +58,102 @@ const scope = skillScope(card, data)
 const scopeLabel = computed(() => card.rarity + ' · ' + t(scope.promo ? '特典卡' : '非特典卡'))
 const syncSkills = ref(false)
 const syncDialog = ref<HTMLDialogElement>()
-const pending = shallowRef<ReturnType<typeof prepareSkillSync>>()
+type Plan = ReturnType<typeof library.prepare>
+const pending = shallowRef<Plan>()
+const replacedCards = computed(() => {
+  const batch = pending.value
+  return batch?.cards.filter(c => batch.replace.has(c.id)).map(c => 'No.'+c.no).join('、')
+})
 const savedCount = ref(0)
 const storageError = ref<'read' | 'write' | 'sync'>()
 const saved = ref<Changes>({})
 const cleared = ref(false)
+const localRaw = ref<string | null>(null)
+const repository = shallowRef<OverrideSnapshot>()
+const loading = ref(false)
+const publishing = ref(false)
+const repositoryError = ref('')
+const conflict = ref(false)
+const fromRepository = ref(false)
+const confirmRepository = ref(false)
+const success = ref('')
+const remoteRecord = computed(() => {
+  const record = repository.value?.document.overrides[card.id]
+  return record ? JSON.stringify(record) : null
+})
 try {
-  const record = readDraft(localStorage, card.id, fields)
+  localRaw.value = localStorage.getItem(draftKey(card.id))
+  const record = library.decode(card,localRaw.value)
   settings.value = restoreGrowth(record.growth, settings.value)
+  savedSid.value = templateSid.value = record.sid
   saved.value = record.changes
 } catch { storageError.value = 'read' }
 const edits = ref<Record<string, string>>(Object.fromEntries(Object.entries(saved.value).map(([key, n]) => [key, String(n)])))
-const result = computed(() => evaluateEdits(fields, edits.value))
-const syncNeeded = computed(() => syncSkills.value && scope.cards.length > 1
-  && changedSkillFields(fields, saved.value, result.value.changes).length > 0)
-const changed = computed(() => fields.filter(f => result.value.invalid.has(f.key) || f.key in result.value.changes))
+function changeSkill(sid:number) {
+  typeDialog.value=false
+  if(templateSid.value===sid)return
+  const rows=Object.entries(edits.value)
+  remembered.set(templateSid.value,Object.fromEntries(rows.filter(([k])=>isSkill(k))))
+  edits.value={...Object.fromEntries(rows.filter(([k])=>!isSkill(k))),...remembered.get(sid)}
+  templateSid.value=sid
+  level.value=Math.max(1,Math.min(level.value,levels.value.length))
+  syncSkills.value=false
+  savedCount.value=0
+}
+const result = computed(() => evaluateEdits(fields.value, edits.value))
+const syncNeeded = computed(() => {
+  if (!syncSkills.value || scope.cards.length < 2 || storageError.value === 'read') return false
+  const local = library.decode(card, localRaw.value)
+  return local.sid !== templateSid.value || changedSkillFields(fields.value, local.changes, result.value.changes).length > 0
+})
+const changed = computed(() => fields.value.filter(f => result.value.invalid.has(f.key) || f.key in result.value.changes))
 const cells = computed(() => cellEdits(settings.value))
 const invalidCells = computed(() => new Set(cells.value.filter(c => c.value === null).map(c => c.key)))
 const invalid = computed(() => !!result.value.invalid.size || !!invalidCells.value.size)
 const layoutChanged = computed(() => settings.value.levels.join() !== defaults.levels.join())
 const growthCount = computed(() => cells.value.length + Number(layoutChanged.value))
-const changeCount = computed(() => changed.value.length + growthCount.value)
+const changeCount = computed(() => changed.value.length + growthCount.value + Number(typeEdited.value||typeDirty.value))
 const draftGrowth = computed(() => growthCount.value || changed.value.some(f => f.group === 'stats') ? settings.value : undefined)
 const growthSnapshot = computed(() => JSON.stringify(draftGrowth.value))
 const savedGrowth = ref(growthSnapshot.value)
-const dirty = computed(() => invalid.value || growthSnapshot.value !== savedGrowth.value
-  || fields.some(f => result.value.changes[f.key] !== saved.value[f.key]))
-const preview = computed(() => previewEdits(card, data, result.value.changes))
+const dirty = computed(() => invalid.value || typeDirty.value || growthSnapshot.value !== savedGrowth.value
+  || fields.value.some(f => result.value.changes[f.key] !== saved.value[f.key]))
+function signature(raw: string | null) {
+  if (!raw) return ''
+  return JSON.stringify(JSON.parse(raw), (_, v) => v && typeof v === 'object' && !Array.isArray(v)
+    ? Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]])) : v)
+}
+const encoded = computed(() => library.encode(card, templateSid.value, result.value.changes, draftGrowth.value))
+const remoteDirty = computed(() => !!repository.value && signature(encoded.value) !== signature(remoteRecord.value))
+const hasLocal = computed(() => !!localRaw.value && storageError.value !== 'read')
+const localDirty = computed(() => storageError.value !== 'read' && signature(encoded.value) !== signature(localRaw.value))
+const reviewFields = computed(() => {
+  const plan = pending.value
+  if (!plan) return []
+  if (!confirmRepository.value) return plan.fields
+  return [...fields.value.filter(f => f.group !== 'skill'
+    && plan.saved.changes[f.key] !== result.value.changes[f.key]), ...plan.fields]
+})
+const growthReview = computed(() => {
+  const plan = pending.value
+  if (!plan || !confirmRepository.value) return []
+  const before = restoreGrowth(plan.saved.growth, defaults)
+  const after = draftGrowth.value ?? defaults
+  const lines: string[] = []
+  if (before.mode !== after.mode) lines.push(t(modes[before.mode]) + ' → ' + t(modes[after.mode]))
+  if (before.curve !== after.curve) lines.push(t('突破曲线') + ' ' + before.curve + ' → ' + after.curve)
+  if (before.levels.join() !== after.levels.join()) lines.push(t('关键等级') + ' ' + before.levels.join(' / ') + ' → ' + after.levels.join(' / '))
+  const cells = new Map([...cellEdits(before), ...cellEdits(after)].map(cell => [cell.key, cell]))
+  for (const [key, cell] of cells) {
+    const from = before.edits[key], to = after.edits[key]
+    if (from !== to) lines.push(t(modes[cell.mode]) + ' Lv.' + cell.lv + ' · ' + attributes[cell.col] + '　' +
+      (from ?? '—') + ' → ' + (to ?? '—'))
+  }
+  return lines
+})
+const preview = computed(() => previewEdits(unit.value, skillModel.value.data, result.value.changes))
 const visible = computed(() => group.value === 'stats' && settings.value.mode !== 'original' ? []
-  : fields.filter(f => f.group === group.value && (!f.level || f.level === level.value)))
+  : fields.value.filter(f => f.group === group.value && (!f.level || f.level === level.value)))
 const rowsFor = (unit: Card) => Array.from({ length: cap }, (_, i) => statsAt(unit, data, i + 1, settings.value.curve)!)
 const originalRows = computed(() => rowsFor(card))
 const curves = computed(() => buildGrowth(rowsFor(preview.value.card), settings.value.levels, cells.value))
@@ -77,10 +162,13 @@ const growth = computed(() => [...new Set([...defaults.levels, previewLevel.valu
   .map(lv => ({ lv, original: originalRows.value[lv - 1], edited: activeRows.value[lv - 1] })))
 function tabCount(id: Group) {
   return changed.value.filter(f => f.group === id).length + (id === 'stats' ? growthCount.value : 0)
+    + Number(id==='skill'&&(typeEdited.value||typeDirty.value))
 }
 const status = computed(() => {
   if (invalid.value) return t('请检查输入')
   if (dirty.value) return t('有未保存的更改')
+  if (fromRepository.value && remoteDirty.value) return props.l.tr('请核对仓库值','保存値の確認','Review repository values')
+  if (fromRepository.value) return remoteRecord.value ? props.l.tr('仓库配置','リポジトリ設定','Repository settings') : t('主数据 59.4')
   if (savedCount.value) return t('已保存至本机') + ' · ' + props.l.count(savedCount.value)
   if (cleared.value) return t('已恢复原值')
   return changeCount.value ? t('已保存至本机') : t('主数据 59.4')
@@ -119,6 +207,9 @@ function revealCell(cell?: CellEdit) {
 }
 function reset() {
   if (window.confirm(t('确定将所有等级的数值恢复到原始版本吗？保存后将清除这张卡的本地草稿。'))) {
+    remembered.clear()
+    templateSid.value=originalSid
+    level.value=1
     edits.value = {}
     syncSkills.value = false
     savedCount.value = 0
@@ -126,21 +217,116 @@ function reset() {
     previewLevel.value = top
   }
 }
+function loadRecord(raw: string | null, remote: boolean) {
+  if (dirty.value && !confirmLeave()) return
+  const record = library.decode(card, raw)
+  const growth = restoreGrowth(record.growth, defaultGrowth(presets, cap))
+  remembered.clear()
+  templateSid.value = savedSid.value = record.sid
+  edits.value = Object.fromEntries(Object.entries(record.changes).map(([key, n]) => [key, String(n)]))
+  saved.value = record.changes
+  settings.value = growth
+  savedGrowth.value = growthSnapshot.value
+  level.value = Math.min(level.value, levels.value.length || 1)
+  syncSkills.value = false
+  savedCount.value = 0
+  cleared.value = false
+  fromRepository.value = remote
+}
+function describeError(error: unknown) {
+  if (error instanceof ApiError && error.status === 409) {
+    conflict.value = true
+    return props.l.tr('仓库已更新，输入已保留。请刷新版本并核对后再保存。','競合が発生しました。再読み込みして確認してください。','Repository changed. Refresh and review your retained edits.')
+  }
+  return error instanceof Error ? error.message : t('请检查输入')
+}
+async function refresh(initial = false) {
+  loading.value = true
+  repositoryError.value = ''
+  success.value = ''
+  try {
+    const snapshot = await loadOverrides()
+    const raw = snapshot.document.overrides[card.id]
+    const record = library.decode(card, raw ? JSON.stringify(raw) : null)
+    restoreGrowth(record.growth, defaultGrowth(presets, cap))
+    const follow = initial ? raw || !localRaw.value : fromRepository.value && !conflict.value
+    repository.value = snapshot
+    conflict.value = false
+    if (follow && !dirty.value && !savedCount.value && !typeDialog.value && !pending.value) {
+      loadRecord(remoteRecord.value, true)
+    }
+  } catch (error) {
+    repository.value = undefined
+    repositoryError.value = describeError(error)
+  } finally { loading.value = false }
+}
+function reviewRepository() {
+  if (!repository.value || conflict.value || invalid.value || !remoteDirty.value || publishing.value) return
+  try {
+    const entries = repository.value.document.overrides
+    const snapshot = new Map<string, string>()
+    for (const r of scope.cards) {
+      if (entries[r.id]) snapshot.set(draftKey(r.id), JSON.stringify(entries[r.id]))
+    }
+    const storage = {
+      getItem: (key: string) => snapshot.get(key) ?? null,
+      setItem: (key: string, value: string) => { snapshot.set(key, value) },
+      removeItem: (key: string) => { snapshot.delete(key) },
+    }
+    const plan = (sync: boolean) => library.prepare(storage, card, remoteRecord.value, templateSid.value,
+      result.value.changes, draftGrowth.value, sync)
+    const single = plan(false)
+    pending.value = syncSkills.value && (single.typeChanged || single.fields.length) ? plan(true) : single
+    confirmRepository.value = true
+    syncDialog.value?.showModal()
+  } catch (error) { repositoryError.value = describeError(error) }
+}
+async function publish(plan: Plan) {
+  if (!repository.value || publishing.value || !confirmRepository.value || pending.value !== plan) return
+  publishing.value = true
+  repositoryError.value = ''
+  success.value = ''
+  try {
+    const record = plan.source ? JSON.parse(plan.source) : { unitId: card.id, changes: {} }
+    const ids = plan.cards.length > 1 ? plan.cards.map(c => c.id) : []
+    const next = await saveOverride(repository.value.base_commit_sha, record, ids)
+    repository.value = next
+    savedSid.value = templateSid.value
+    saved.value = { ...result.value.changes }
+    savedGrowth.value = growthSnapshot.value
+    fromRepository.value = true
+    syncSkills.value = false
+    remembered.clear()
+    success.value = props.l.tr('覆盖配置已写入仓库','保存しました','Overrides committed') + ' · ' + next.base_commit_sha.slice(0, 8)
+  } catch (error) { repositoryError.value = describeError(error) }
+  finally {
+    publishing.value = false
+    syncDialog.value?.close()
+  }
+}
+function prepare(sync:boolean) {
+  return library.prepare(localStorage,card,localRaw.value,templateSid.value,result.value.changes,draftGrowth.value,sync)
+}
 function save() {
-  if (!dirty.value || invalid.value) return
+  if (!localDirty.value || invalid.value) return
+  confirmRepository.value = false
   if (syncNeeded.value) {
     try {
-      pending.value = prepareSkillSync(localStorage, card, data, saved.value, result.value.changes, draftGrowth.value)
+      pending.value = prepare(true)
       syncDialog.value?.showModal()
     } catch { storageError.value = 'sync' }
     return
   }
   finishSave()
 }
-function finishSave(plan?: ReturnType<typeof prepareSkillSync>) {
+function finishSave(plan?: Plan) {
   try {
-    if (plan) plan.apply()
-    else writeDraft(localStorage, card.id, result.value.changes, draftGrowth.value)
+    const batch = plan ?? prepare(false)
+    batch.apply()
+    localRaw.value = batch.source
+    fromRepository.value = false
+    savedSid.value = templateSid.value
+    remembered.clear()
     savedCount.value = plan?.cards.length ?? 0
     syncSkills.value = false
     savedGrowth.value = growthSnapshot.value
@@ -151,17 +337,21 @@ function finishSave(plan?: ReturnType<typeof prepareSkillSync>) {
   finally { syncDialog.value?.close() }
 }
 function confirmLeave() {
+  if (publishing.value) return false
   return !dirty.value || window.confirm(t('当前有未保存的修改，确定离开吗？'))
 }
 function beforeUnload(event: BeforeUnloadEvent) {
-  if (dirty.value) {
+  if (dirty.value || publishing.value) {
     event.preventDefault()
     event.returnValue = ''
   }
 }
 onBeforeRouteLeave(confirmLeave)
 onBeforeRouteUpdate((to, from) => to.path === from.path || confirmLeave())
-onMounted(() => window.addEventListener('beforeunload', beforeUnload))
+onMounted(() => {
+  window.addEventListener('beforeunload', beforeUnload)
+  void refresh(true)
+})
 onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
 </script>
 
@@ -230,12 +420,24 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
           <p v-if="top > 1">{{ l.tr('修改满级数值后，其他等级会按原成长曲线同步变化。', '最大レベルの値を変更すると、元の成長曲線に沿って他のレベルも変わります。', 'Changing the maximum stats shifts all levels along the original growth curve.') }}</p>
         </div>
         <div v-else-if="group === 'skill'" class="edit-context">
-          <h2 class="panel-title mb-1">{{ l.skill(card) || t('无技能') }}
-            <small v-if="card.sid" class="muted">ID {{ card.sid }}</small>
-          </h2>
-          <p v-if="card.sid && !visible.length">{{ t(effects[card.effect]) }} · {{ t('该技能没有可编辑的参数。') }}</p>
-          <template v-else-if="card.sid">
-            <p>{{ t(effects[card.effect]) }} · {{ t(triggers[card.trigger]) }} · {{ l.tr('仅修改所选等级', '選択したレベルのみ変更', 'Only this level changes') }}</p>
+          <div class="line skill-heading mb-2">
+            <h2 class="panel-title mb-0">{{ l.skill(unit) || t('无技能') }}
+              <small v-if="unit.sid" class="muted">ID {{ unit.sid }}</small>
+            </h2>
+            <button v-if="canChoose(card)" id="changeSkillType" class="button is-small ml-auto" @click="typeDialog=true">
+              {{ l.tr('更改技能类型','特技タイプを変更','Change skill type') }}
+            </button>
+          </div>
+          <div v-if="unit.sid || typeEdited" class="line skill-type">
+            <span class="tag is-light is-primary">{{t(effects[unit.effect])}}</span>
+            <span v-if="unit.trigger" class="tag is-light">{{t(triggers[unit.trigger])}}{{unit.trigger===3?' (NOTE)':''}}</span>
+            <small v-if="typeEdited && source">{{l.tr('参数模板','参照元','Template')}} · No.{{source.no}} · ID {{templateSid}}</small>
+            <button v-if="typeEdited" id="restoreSkill" class="button is-small is-ghost" @click="changeSkill(originalSid)">
+              {{l.tr('恢复原技能','元の特技に戻す','Restore original skill')}}
+            </button>
+          </div>
+          <p v-if="unit.sid && !visible.length" class="mt-2">{{ t('该技能没有可编辑的参数。') }}</p>
+          <template v-if="visible.length || scope.shared">
             <section v-if="scope.shared" class="scope mt-3">
               <div class="line choices" role="radiogroup" :aria-label="t('修改范围')">
                 <b>{{ t('修改范围') }}</b>
@@ -246,22 +448,22 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
                 <label :class="{ muted: scope.cards.length === 1 }">
                   <input id="syncSkills" v-model="syncSkills" name="skill-scope" type="radio" :value="true"
                     :disabled="scope.cards.length === 1" aria-controls="skill-recipients" />
-                  {{ t('同步修改') }} · {{ t('技能 ID') }} {{ card.sid }} · {{ scopeLabel }}
+                  {{ t('同步修改') }} · {{typeEdited?l.tr('原技能 ID','元の特技 ID','Original skill ID'):t('技能 ID')}} {{ card.sid }} · {{ scopeLabel }}
                   <strong v-if="scope.cards.length > 1">({{ l.count(scope.cards.length) }})</strong>
                 </label>
               </div>
               <p v-if="scope.cards.length === 1" class="mt-1">{{ t('没有同时满足技能 ID、稀有度和特典身份的其他卡片。') }}</p>
               <div v-else-if="syncSkills" id="skill-recipients" class="mt-2">
-                <p class="mb-2">{{ t('仅同步本次修改的技能参数，其他等级和属性保持原值。') }}</p>
+                <p class="mb-2">{{typeEdited||typeDirty?l.tr('技能模板不同的卡将替换整套技能参数，保存前可查看影响范围。','参照元が異なるカードは特技全体を変更します。','Cards with a different template will receive all skill levels.'):t('仅同步本次修改的技能参数，其他等级和属性保持原值。')}}</p>
                 <SkillTargets :cards="scope.cards" :l="l" />
               </div>
             </section>
-            <div class="line level-list mt-3" :aria-label="t('技能等级')">
+            <div v-if="visible.length" class="line level-list mt-3" :aria-label="t('技能等级')">
               <button v-for="(_, i) in levels" :key="i" class="button is-small" :class="{
-                'is-primary': level === i + 1, boosted: i >= card.skillCap, edited: changed.some(f => f.level === i + 1),
+                'is-primary': level === i + 1, boosted: i >= unit.skillCap, edited: changed.some(f => f.level === i + 1),
               }" :data-skill="i + 1" :aria-pressed="level === i + 1" @click="level = i + 1">{{ i + 1 }}</button>
             </div>
-            <p class="mt-2">Lv.{{ level }} <span v-if="level > card.skillCap" class="tag is-light is-info">{{ t('临时提升') }}</span></p>
+            <p v-if="visible.length" class="mt-2">Lv.{{ level }} · {{l.tr('仅修改所选等级','選択したレベルのみ変更','Only this level changes')}} <span v-if="level > unit.skillCap" class="tag is-light is-info">{{ t('临时提升') }}</span></p>
           </template>
         </div>
         <div v-else-if="group === 'leader'" class="edit-context">
@@ -273,7 +475,7 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
 
         <template v-if="visible.length">
           <div class="edit-row row-labels">
-            <span>{{ t('参数') }}</span><span>{{ t('原始值') }}</span><span>{{ t('编辑值') }}</span><span>{{ t('变化') }}</span>
+            <span>{{ t('参数') }}</span><span>{{ group==='skill'&&typeEdited?l.tr('模板值','参照値','Template'):t('原始值') }}</span><span>{{ t('编辑值') }}</span><span>{{ t('变化') }}</span>
           </div>
           <div v-for="field in visible" :key="field.key" class="edit-row" :class="{ modified: field.key in result.changes }">
             <label :for="field.key">
@@ -292,6 +494,9 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
             <p v-if="result.invalid.has(field.key)" :id="field.key + '-error'" class="help is-danger">{{ errorText(field) }}</p>
           </div>
         </template>
+        <SkillComparison v-if="group==='skill' && typeEdited" :card="card" :data="data" :l="l"
+          :edited="unit" :template-id="templateSid" :level="level" :fields="visible"
+          :changes="result.changes" :invalid="result.invalid" />
       </div>
 
       <section v-if="group === 'stats' && growth.length > 1" class="panel-card growth">
@@ -321,7 +526,24 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
         <h3 class="mt-4">{{ t('编辑后') }}</h3>
         <p class="mt-1" aria-live="polite">{{ l.leader(preview.card) }}</p>
       </section>
-      <p class="muted is-size-7">{{ l.tr('草稿仅保存在当前浏览器，图鉴原值和服务器数据保持不变。', '下書きはこのブラウザにのみ保存されます。図鑑とサーバーのデータは変わりません。', 'Drafts stay in this browser. The catalog and server data remain unchanged.') }}</p>
+      <section class="panel-card repository" id="memberOverrides" :aria-busy="loading || publishing">
+        <div class="line">
+          <b>{{l.tr('覆盖配置','上書き設定','Overrides')}}</b>
+          <span v-if="repository" class="tag is-light">{{repository.base_commit_sha.slice(0, 8)}}</span>
+          <span v-if="repository" class="muted">{{remoteRecord ? l.tr('已配置','設定済み','Configured') : l.tr('原版','オリジナル','Original')}}</span>
+          <button id="refreshOverrides" class="button is-small is-light ml-auto" :disabled="loading || publishing" @click="refresh()">
+            {{l.tr('刷新版本','更新','Refresh')}}</button>
+        </div>
+        <p class="muted mt-2">{{l.tr('草稿保存在本机。覆盖配置写入 static-resources，原版图鉴保持不变。','下書きは端末内、上書き設定は static-resources に保存されます。','Drafts stay on this device. Overrides go to static-resources.')}}</p>
+        <div class="line mt-2" v-if="repository && (remoteDirty || (hasLocal && localDirty))">
+          <button v-if="remoteDirty" class="button is-small is-light" id="loadRepository" @click="loadRecord(remoteRecord,true)">
+            {{l.tr('载入仓库值','保存済み設定を読む','Load repository values')}}</button>
+          <button v-if="hasLocal && localDirty" class="button is-small is-light" id="loadLocal" @click="loadRecord(localRaw,false)">
+            {{l.tr('载入本地草稿','下書きを読む','Load local draft')}}</button>
+        </div>
+        <p v-if="success && !remoteDirty" class="has-text-success mt-2" role="status">{{success}}</p>
+        <p v-if="repositoryError" class="has-text-danger mt-2" role="alert">{{repositoryError}}</p>
+      </section>
       <p v-if="storageError" class="notification is-danger is-light" role="alert">
         {{ storageError === 'read' ? l.tr('无法读取草稿，已显示原始数值。', '下書きを読み込めず、元の値を表示しています。', 'Could not read the draft. Showing original values.')
           : storageError === 'sync' ? t('同步失败，请检查草稿是否有变化及浏览器存储空间。')
@@ -338,32 +560,50 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
       {{ t('查看改动') }} ({{ changeCount }})
     </button>
     <button class="button is-small is-light ml-auto" :disabled="!changeCount" @click="reset">{{ t('恢复原值') }}</button>
-    <button id="saveDraft" class="button is-primary" :disabled="!dirty || invalid" @click="save">
-      {{ syncNeeded ? t('同步保存') + ' (' + scope.cards.length + ')' : t('保存草稿') }}
+    <button id="saveDraft" class="button is-light" :disabled="!localDirty || invalid || publishing" @click="save">
+      {{ syncNeeded ? l.tr('同步草稿','下書き同期','Sync drafts') + ' (' + scope.cards.length + ')' : t('保存草稿') }}
     </button>
+    <button id="saveOverrides" class="button is-primary" :disabled="!remoteDirty || invalid || loading || publishing || conflict"
+      @click="reviewRepository">{{ l.tr('保存覆盖配置','上書き保存','Save overrides') }}</button>
   </footer>
+  <SkillTypeDialog v-if="typeDialog" :l="l" :data="data" :card="card" :current="templateSid" :library="library"
+    @cancel="typeDialog=false" @apply="changeSkill"/>
   <dialog ref="syncDialog" class="panel-card confirm-sync" aria-labelledby="syncTitle"
-    @close="pending = undefined" @click.self="syncDialog?.close()">
+    @close="pending = undefined" @cancel="publishing && $event.preventDefault()" @click.self="!publishing && syncDialog?.close()">
     <template v-if="pending">
       <div class="line mb-2">
-        <h2 id="syncTitle" class="panel-title mb-0">{{ t('确认同步技能') }} · {{ l.count(pending.cards.length) }}</h2>
-        <button class="delete ml-auto" :aria-label="t('关闭')" @click="syncDialog?.close()"></button>
+        <h2 id="syncTitle" class="panel-title mb-0">{{ confirmRepository ? l.tr('确认保存覆盖配置','上書きを確認','Confirm overrides') : t('确认同步技能') }} · {{ l.count(pending.cards.length) }}</h2>
+        <button class="delete ml-auto" :disabled="publishing" :aria-label="t('关闭')" @click="syncDialog?.close()"></button>
       </div>
-      <p class="muted mb-2">{{ l.skill(card) }} · ID {{ card.sid }} · {{ scopeLabel }}</p>
+      <p class="muted mb-2">{{ l.skill(card) || t('无技能') }} · ID {{ card.sid ?? '—' }} · {{ scopeLabel }}</p>
+      <div v-if="confirmRepository" class="repository-note">
+        <b>static-resources / units/overrides.json · {{repository?.base_commit_sha.slice(0,8)}}</b>
+        <p>{{pending.source ? l.tr('更新本卡完整配置，保留其他卡独立属性。','この部員の設定を更新します。','Replace this card’s configuration.') : l.tr('移除此卡的覆盖配置，恢复原版。','設定を削除して元に戻します。','Remove this override and restore original values.')}}</p>
+        <p>{{l.tr('提交到仓库，不会直接修改游戏数据库。','ゲームデータは直接変更されません。','This commit does not directly update game databases.')}}</p>
+      </div>
       <SkillTargets :cards="pending.cards" :l="l" :overwrites="pending.overwrites" />
       <p v-if="pending.overwrites.size" class="has-text-danger mt-2">
         {{ t('将覆盖已有修改') }} · {{ l.count(pending.overwrites.size) }}
       </p>
-      <div class="sync-fields mt-3">
-        <div v-for="f in pending.fields" :key="f.key" class="line">
-          <span>{{ label(f) }}</span>
-          <b class="ml-auto">{{ saved[f.key] ?? f.base }} → {{ result.changes[f.key] ?? f.base }}</b>
-        </div>
+      <div v-if="pending.typeChanged||pending.replace.size" class="type-summary mt-3">
+        <b>{{typeTitle}} · {{typeLabelFor(templateSid)}}</b>
+        <p v-if="pending.typeChanged">{{typeLabelFor(pending.saved.sid)}} → {{typeLabelFor(templateSid)}}</p>
+        <p>{{l.tr('整套替换技能的其他卡片','特技全体を入れ替えるほかのカード','Other cards receiving the entire skill')}} · {{l.count(pending.replace.size)}}</p>
+        <p v-if="pending.replace.size">{{replacedCards}}</p>
       </div>
-      <p class="muted mt-3">{{ l.tr('仅同步上列技能参数到本机草稿。其他修改仅保存在当前卡。', '上記の特技項目のみをこの端末の下書きに同期します。ほかの変更は現在のカードだけに保存します。', 'Only the listed skill fields sync to local drafts. Other changes stay on the current card.') }}</p>
+      <div class="sync-fields mt-3">
+        <div v-for="f in reviewFields" :key="f.key" class="line">
+          <span>{{ label(f) }}</span>
+          <b class="ml-auto">{{ pending.typeChanged && f.group==='skill' ? f.base : pending.saved.changes[f.key] ?? f.base }} → {{ result.changes[f.key] ?? f.base }}</b>
+        </div>
+        <p v-for="line in growthReview" :key="line" class="line">{{line}}</p>
+      </div>
+      <p v-if="pending.cards.length>1" class="muted mt-3">{{ l.tr('模板不同的卡会替换所有等级的技能参数，模板相同的卡只同步本次修改项。其他修改仅保存在当前卡。', '参照元が異なる場合は全レベル、同じ場合は変更項目のみ同期します。その他の変更は現在のカードのみです。', 'Different templates replace all skill levels. Matching templates sync only changed fields. Other edits stay on this card.') }}</p>
       <div class="line mt-4">
-        <button class="button is-light ml-auto" @click="syncDialog?.close()">{{ t('取消') }}</button>
-        <button id="confirmSync" class="button is-primary" @click="pending && finishSave(pending)">{{ t('同步保存') }}</button>
+        <button class="button is-light ml-auto" :disabled="publishing" @click="syncDialog?.close()">{{ t('取消') }}</button>
+        <button v-if="confirmRepository" id="confirmOverride" class="button is-primary" :class="{'is-loading':publishing}"
+          :disabled="publishing" @click="pending && publish(pending)">{{l.tr('确认提交','確定','Commit')}}</button>
+        <button v-else id="confirmSync" class="button is-primary" @click="pending && finishSave(pending)">{{ t('同步保存') }}</button>
       </div>
     </template>
   </dialog>
@@ -372,6 +612,10 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
       <h2 id="reviewTitle" class="panel-title mb-0">{{ t('查看改动') }} · No.{{ card.no }}</h2>
       <button class="delete ml-auto" :aria-label="t('关闭')" @click="review?.close()"></button>
     </div>
+    <button v-if="typeEdited||typeDirty" class="review-link" id="skillTypeDiff" @click="review?.close();group='skill';typeDialog=true">
+      <strong>{{typeTitle}} · {{l.tr('参数模板','参照元','Template')}}</strong>
+      <div>{{typeLabelFor(typeDirty?savedSid:originalSid)}} → {{typeLabelFor(templateSid)}} ›</div>
+    </button>
     <button v-for="f in changed" :key="f.key" class="line review-link" @click="reveal(f)">
       <span>{{ label(f) }}</span>
       <span v-if="result.invalid.has(f.key)" class="ml-auto has-text-danger">{{ t('请检查输入') }}</span>
@@ -404,6 +648,13 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
 .edit-tabs .tag { font-size: .72rem; height: 1.4em; vertical-align: middle; }
 .edit-context { padding-block: 1.15rem; }
 .edit-context p, .edit-context small { color: var(--ink-soft); font-size: .82rem; font-weight: 400; }
+.skill-heading, .skill-type { flex-wrap: wrap; gap: .45rem; }
+.skill-heading h2 { overflow-wrap: anywhere; }
+#changeSkillType { border-color: #f2a1c4; color: #b72462; background: #fff6fa; font-weight: 650; }
+#changeSkillType:hover { background: #ffe6f2; }
+.type-summary { background: var(--cream); border: 1px solid var(--border); padding: .8rem; border-radius: .6rem; overflow-wrap: anywhere; }
+#skillTypeDiff div { margin-top: .35rem; color: #b72462; }
+.skill-type .is-ghost { height: 1.5rem; padding-inline: 0; }
 .level-list { flex-wrap: wrap; gap: .35rem; }
 .scope { background: var(--cream); border: 1px solid var(--border); border-radius: .65rem; padding: .8rem; }
 .choices { flex-wrap: wrap; gap: .5rem 1.2rem; font-size: .85rem; }
@@ -442,6 +693,9 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
 .review-link { overflow-wrap: anywhere; width: 100%; text-align: left; border-top: 1px solid var(--border); padding: .85rem .45rem; font-size: .88rem; color: var(--ink); }
 .review-link:hover { background: var(--cream); }
 .sticky-save-bar { flex-wrap: wrap; }
+.repository, .repository-note { font-size: .83rem; overflow-wrap: anywhere; }
+.repository .line { flex-wrap: wrap; gap: .45rem; }
+.repository-note { padding: .75rem; background: var(--cream); margin-bottom: .8rem; border-radius: .65rem; }
 @media (max-width: 1023px) {
   .member-edit-grid { grid-template-columns: minmax(260px, 33%) minmax(0,1fr); }
   .panel-card { padding: .95rem; }
@@ -471,10 +725,12 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
   .sticky-save-bar { padding: .6rem; gap: .3rem; }
   .sticky-save-bar .button { font-size: .77rem; padding-inline: .6rem; }
 }
-@media (max-width: 420px) {
+@media (max-width: 560px) {
   .sticky-save-bar { display: grid; grid-template-columns: auto 1fr auto; gap: .3rem .45rem; }
   .sticky-save-bar [role=status] { grid-column: 1 / 3; justify-self: start; }
   .sticky-save-bar .is-ghost { grid-column: 3; justify-self: end; }
-  .sticky-save-bar #saveDraft { grid-column: 2 / 4; }
+  .sticky-save-bar #saveDraft { grid-column: 2; }
+  .sticky-save-bar #saveOverrides { grid-column: 3; }
+  .sticky-save-bar .button { padding-inline: .35rem; white-space: normal; height: auto; }
 }
 </style>
