@@ -1,6 +1,7 @@
 import { cardLevelCap, colors, rarities, type Card, type Catalog } from './catalog'
 import { cellEdits, defaultGrowth, type GrowthDraft } from './growth'
 import type { Changes } from './editor'
+import type { Frame } from './customCrop'
 
 export type Slot = 'main' | 'awakened'
 export interface CustomMember {
@@ -11,6 +12,7 @@ export interface CustomMember {
   color: string
   awakenedOnly: boolean
   art: Partial<Record<Slot, string>>
+  frames: Partial<Record<Slot, Frame>>
   baseId: number
   growth: GrowthDraft
   sid: number
@@ -22,6 +24,18 @@ export interface CustomMember {
 }
 
 export const starCount = (rarity: string) => rarities.indexOf(rarity) + 1
+const frameColors: Record<string, number> = { Smile: 1, Pure: 2, Cool: 3, All: 9 }
+
+// N and R use attribute ribbons. Higher rarities share a ribbon across attributes.
+// The client's star sheets use two stars per tier, drawn as overlapping pairs.
+export function cardLayers(rarity: string, color: string, awake: boolean) {
+  const ribbon = rarity === 'N' || rarity === 'R' ? frameColors[color] : 4
+  const stars = String(starCount(rarity) * 2).padStart(3, '0')
+  const names = ['r_' + color.toLowerCase() + '_' + rarity, 's_' + stars, 'f_' + rarity + '_' + ribbon]
+  if (awake) names.unshift('ev_01')
+  return names
+}
+
 export const imagePrefix = 'data:image/png;base64,'
 export const activeSlot = (member: CustomMember, awake: boolean): Slot =>
   awake && !member.awakenedOnly && member.art.awakened ? 'awakened' : 'main'
@@ -63,7 +77,7 @@ export function newMember(data: Catalog, kind = 1, rarity = 'UR', color = 'Smile
   if (base.rate) changes.rate = base.rate
   if (rate) changes['extra.0'] = rate
   return {
-    name: '', title: '', kind, rarity, color, awakenedOnly: profile.awakenedOnly, art: {},
+    name: '', title: '', kind, rarity, color, awakenedOnly: profile.awakenedOnly, art: {}, frames: {},
     baseId: base.id, growth: defaults(data, base), sid: base.sid ?? 0, skillName: '', lead: base.lead,
     bonusTag: tag, bonusColor: attr > 3 ? 1 : attr, changes,
   }
@@ -79,6 +93,7 @@ export function planPreset(data: Catalog, form: CustomMember, edits: Record<stri
   next.name = form.name
   next.title = form.title
   next.art = { ...form.art }
+  next.frames = { ...form.frames }
   if (form.kind === kind && !profile.locked) next.awakenedOnly = form.awakenedOnly
   const single = next.awakenedOnly || profile.locked
   const dropArt = single && !!form.art.main && !!form.art.awakened
@@ -135,15 +150,26 @@ export function customCard(base: Card, form: CustomMember): Card {
   }
 }
 
+export function keepAwakenedArt(form: CustomMember, image: string) {
+  const frame = form.frames.awakened
+  form.art = { main: image }
+  form.frames = frame ? { main: { ...frame } } : {}
+  // A crop digest, like the source digest, belongs to its original slot.
+  if (form.frames.main?.mode === 'crop') delete form.frames.main.rendered
+}
+
 export function payload(form: CustomMember, changes: Changes): CustomMember {
   const art = { ...form.art }
+  const frames: CustomMember['frames'] = {}
   if (form.awakenedOnly) delete art.awakened
   for (const slot of ['main', 'awakened'] as const) {
     const image = art[slot]
+    const frame = form.frames[slot]
+    if (image && frame) frames[slot] = { ...frame }
     if (image?.startsWith(imagePrefix)) art[slot] = image.slice(imagePrefix.length)
   }
   return {
-    ...form, name: form.name.trim(), title: form.title.trim(), art, changes,
+    ...form, name: form.name.trim(), title: form.title.trim(), art, frames, changes,
     skillName: form.sid ? form.skillName.trim() : '', bonusTag: form.lead ? form.bonusTag : 0,
   }
 }

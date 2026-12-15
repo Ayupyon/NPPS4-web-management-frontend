@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { artwork } from '../api/customMembers'
 import { cardLevelCap, colors, kindOrder, kinds, rarities, statsAt, type Card } from './catalog'
-import { activeSlot, customCard, defaults, growthBase, imagePrefix, kindProfile, planPreset, type Slot } from './custom'
+import { activeSlot, customCard, defaults, growthBase, imagePrefix, keepAwakenedArt, kindProfile, planPreset, type Slot } from './custom'
+import { centered, type Frame } from './customCrop'
 import { editableFields, evaluateEdits, previewEdits, type Group } from './editor'
 import { buildGrowth, cellEdits } from './growth'
 import type { MemberIndex } from './search'
@@ -10,6 +11,7 @@ import { isSkill, typeLabel } from './skillTemplates'
 import type { MemberText } from './text'
 import { useCustomSession } from './useCustomSession'
 import ArtUpload from './ArtUpload.vue'
+import CropControls from './CropControls.vue'
 import CustomPortrait from './CustomPortrait.vue'
 import GrowthChart from './GrowthChart.vue'
 import GrowthEditor from './GrowthEditor.vue'
@@ -75,6 +77,10 @@ function chooseName(id: string) {
   choosingName.value = false
 }
 const slot = computed(() => activeSlot(form.value, awake.value))
+const stage = ref<HTMLDivElement>()
+// Earlier uploads were center-cropped for preview. Keep them editable without rewriting them on load.
+const frame = computed(() => form.value.frames[slot.value] ?? (form.value.art[slot.value] ? centered() : undefined))
+const crop = computed(() => frame.value?.mode === 'crop' && group.value === 'profile' ? frame.value : undefined)
 const unskilled = computed(() => customCard(base.value, form.value))
 const unit = computed(() => library.resolve(unskilled.value, form.value.sid).card)
 const template = computed(() => library.skills.get(form.value.sid))
@@ -149,9 +155,10 @@ async function changeBase(rarity: string, color: string, kind = form.value.kind)
     if (next.awakenedOnly || !next.art.main) {
       const image = await asMainImage(next.art.awakened)
       if (!image) return
-      next.art.main = image
+      keepAwakenedArt(next, image)
     }
     delete next.art.awakened
+    delete next.frames.awakened
   }
   form.value = next
   edits.value = plan.values
@@ -171,15 +178,26 @@ async function setOnly(value: boolean) {
     if (art.main && !confirm(tr('仅保留觉醒图作为卡面，继续吗？','覚醒画像のみを残しますか？','Keep only the awakened artwork?'))) return
     const image = await asMainImage(art.awakened)
     if (!image) return
-    form.value.art = { main: image }
+    keepAwakenedArt(form.value, image)
   }
   form.value.awakenedOnly = awake.value = value
 }
-function changeImage(key: Slot, value?: string) {
-  if (value) form.value.art[key] = value
-  else delete form.value.art[key]
-  if (!form.value.art.main && form.value.art.awakened) void setOnly(true)
-  else awake.value = form.value.awakenedOnly || (key === 'awakened' && !!value)
+async function selectImage(key: Slot, next?: Frame) {
+  if (next) form.value.frames[key] = next
+  awake.value = form.value.awakenedOnly || key === 'awakened'
+  await nextTick()
+  if (crop.value) stage.value?.scrollIntoView({ block: 'nearest' })
+}
+async function changeImage(key: Slot, value?: string, next?: Frame) {
+  if (value && next) {
+    form.value.art[key] = value
+    form.value.frames[key] = next
+  } else {
+    delete form.value.art[key]
+    delete form.value.frames[key]
+  }
+  if (!form.value.art.main && form.value.art.awakened) await setOnly(true)
+  await selectImage(value ? key : 'main')
 }
 function changeSkill(sid: number) {
   typeDialog.value = false
@@ -228,16 +246,18 @@ async function submit() {
   <progress v-if="!ready && busy" class="progress is-primary is-small" />
   <div v-if="ready" class="item-editor-grid custom-grid" :inert="busy || uploading">
     <aside class="panel-card preview-panel">
-      <div class="summary">
+      <div ref="stage" class="summary" :class="{ cropping: crop }">
         <div class="art-stage" :class="form.color">
-          <CustomPortrait :src="source(slot)" :color="form.color" :rarity="form.rarity" :awake="awake" :label="name" />
-          <button v-if="source(slot)" class="zoom" :aria-label="tr('查看大图','画像を拡大','Enlarge artwork')"
+          <CustomPortrait :src="source(slot)" :color="form.color" :rarity="form.rarity" :awake="awake" :label="name"
+            :frame="frame" :editable="!!crop" @adjust="form.frames[slot]=$event" />
+          <button class="zoom" :aria-label="tr('查看大图','画像を拡大','Enlarge artwork')"
             @click="plain=false;zoom?.showModal()">
             <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2">
               <circle cx="10" cy="10" r="7"/><path d="M15 15l6 6M10 6v8M6 10h8"/>
             </svg>
           </button>
         </div>
+        <CropControls v-if="crop" :l="l" :crop="crop" @adjust="form.frames[slot]=$event" />
         <div>
           <div class="line mt-3 mb-1">
             <span class="rarity" :class="form.rarity">{{form.rarity}}</span>
@@ -330,11 +350,13 @@ async function submit() {
           <p class="muted mt-2 mb-3">{{tr('只上传画面，星级和属性图标由系统叠加。','星と属性マークは自動で重なります。','Upload plain artwork. Stars and the attribute badge are added automatically.')}}</p>
           <div class="pair" :class="{single}">
             <ArtUpload :l="l" :label="form.awakenedOnly?tr('觉醒卡面','覚醒画像','Awakened art'):tr('通常卡面','通常画像','Normal art')" :src="source('main')"
-              :hint="tr('点击或拖入 PNG','PNGをドロップ','Click or drop a PNG')" @busy="uploading=$event" @change="changeImage('main',$event)" />
+              :frame="form.frames.main" :hint="tr('点击或拖入 PNG','PNGをドロップ','Click or drop a PNG')" @busy="uploading=$event"
+              @change="(data,next)=>changeImage('main',data,next)" @select="selectImage('main',$event)" />
             <ArtUpload v-if="!single" :l="l" :label="tr('觉醒卡面','覚醒画像','Awakened art')" :src="source('awakened')"
-              :hint="tr('默认沿用通常卡面','未設定なら通常画像を使用','Defaults to normal art')" @busy="uploading=$event" @change="changeImage('awakened',$event)" />
+              :frame="form.frames.awakened" :hint="tr('默认沿用通常卡面','未設定なら通常画像を使用','Defaults to normal art')" @busy="uploading=$event"
+              @change="(data,next)=>changeImage('awakened',data,next)" @select="selectImage('awakened',$event)" />
           </div>
-          <p class="muted mt-2">PNG · ≤ 20 MiB · {{tr('建议 512 × 720，预览居中裁切，保留原图','推奨 512 × 720、プレビューのみ中央切り抜き','512 × 720 recommended. Only the preview is center-cropped.')}}</p>
+          <p class="muted mt-2">PNG · ≤ 20 MiB · {{tr('每边最多 8192 像素。自由裁切保留原图，可在预览中拖动、缩放。','各辺8192pxまで。元画像を保持し、プレビューで移動・拡大できます。','Up to 8192 px per side. Free crop keeps the original. Drag and zoom in the preview.')}}</p>
         </div>
       </section>
 
@@ -434,11 +456,13 @@ async function submit() {
   <dialog class="panel-card zoom-modal" ref="zoom" @click.self="zoom?.close()">
     <div class="line switches mb-3">
       <button class="button is-small" :aria-pressed="!plain" @click="plain=false">{{tr('卡面预览','プレビュー','Card preview')}}</button>
-      <button class="button is-small" :aria-pressed="plain" @click="plain=true">{{tr('原图','元画像','Original')}}</button>
+      <button v-if="source(slot)" class="button is-small" :aria-pressed="plain" @click="plain=true">{{tr('原图','元画像','Original')}}</button>
       <button class="delete ml-auto" :aria-label="t('关闭')" @click="zoom?.close()"></button>
     </div>
     <img v-if="plain" :src="source(slot)" :alt="name" />
-    <CustomPortrait v-else :src="source(slot)" :color="form.color" :rarity="form.rarity" :awake="awake" :label="name" />
+    <CustomPortrait v-else :src="source(slot)" :color="form.color" :rarity="form.rarity" :awake="awake" :label="name"
+      :frame="frame" :editable="!!crop" @adjust="form.frames[slot]=$event" />
+    <CropControls v-if="crop && !plain" :l="l" :crop="crop" @adjust="form.frames[slot]=$event" />
   </dialog>
   <dialog class="panel-card" ref="picker" @click.self="picker?.close()">
     <div class="line mb-4"><h2 class="panel-title mb-0">{{tr('已创建的社员','作成済み','Custom members')}}</h2>
@@ -447,7 +471,7 @@ async function submit() {
     <p v-if="!customList.length" class="muted">{{tr('还没有已提交的自定义社员。','まだ部員がいません。','No custom members yet.')}}</p>
     <router-link v-for="[key,c] in customList" :key="key" class="line saved-member"
       :to="'/members/custom/'+key+'/edit'" @click="picker?.close()">
-      <CustomPortrait :src="artwork(+key,'main',repository!.base_commit_sha)" :color="c.color" :rarity="c.rarity"
+      <CustomPortrait :src="artwork(+key,'main',repository!.base_commit_sha,c.frames?.main?.mode==='crop')" :color="c.color" :rarity="c.rarity"
         :awake="c.awakenedOnly" :label="c.name" />
       <span class="cut"><b>{{c.name}}</b> {{c.title}}<br><span class="muted">#{{key}} · {{t(kinds[c.kind ?? 1])}} · {{c.rarity}} · {{c.color}}</span></span>
       <span class="ml-auto">›</span>
@@ -456,8 +480,8 @@ async function submit() {
   <dialog class="panel-card" ref="review" @cancel="busy && $event.preventDefault()">
     <h2 class="panel-title">{{tr('确认社员配置','設定を確認','Review member')}}</h2>
     <div class="line review-art">
-      <CustomPortrait :src="source('main')" :color="form.color" :rarity="form.rarity" :awake="form.awakenedOnly" :label="name" />
-      <CustomPortrait v-if="form.art.awakened" :src="source('awakened')" :color="form.color" :rarity="form.rarity" awake :label="name" />
+      <CustomPortrait :src="source('main')" :frame="form.frames.main" :color="form.color" :rarity="form.rarity" :awake="form.awakenedOnly" :label="name" />
+      <CustomPortrait v-if="form.art.awakened" :src="source('awakened')" :frame="form.frames.awakened" :color="form.color" :rarity="form.rarity" awake :label="name" />
       <div>
         <b>{{name}} · {{form.rarity}} · {{form.color}}</b>
         <p>{{t(kinds[form.kind])}} · {{form.awakenedOnly ? tr('仅觉醒','覚醒のみ','Awakened only') : single ? tr('无觉醒阶段','覚醒なし','No awakening') : tr('可觉醒','覚醒可能','Can awaken')}}</p>
@@ -487,11 +511,14 @@ async function submit() {
 .art-stage { position: relative; display: grid; place-items: center; border-radius: 12px; padding: 1rem;
   background: linear-gradient(135deg, var(--tint), var(--cream)); }
 .art-stage .portrait-art { height: clamp(226px,29vh,305px); }
+.summary.cropping { display: block; scroll-margin: 1rem; }
+.cropping .art-stage .portrait-art { height: min(44dvh, 328px, 90vw); }
 .zoom { position: absolute; top: .45rem; right: .45rem; padding: .35rem; border-radius: 50%; background: #fffe; color: var(--ink-soft); }
 .zoom svg { display: block; width: 18px; height: 18px; }
 .zoom-modal { width: min(94vw, 554px); }
 .zoom-modal :is(img,.portrait-art) { display: block; max-height: 75dvh; max-width: 100%; margin: auto; object-fit: contain; }
 .zoom-modal .portrait-art { height: min(75dvh, 720px, calc((94vw - 3rem) * 1.40625)); }
+.zoom-modal .movable { max-height: 62dvh; }
 .expand { display: none; }
 .settings { padding: 0 1.45rem 1.45rem; }
 .edit-tabs { gap: 1.4rem; border-bottom: 1px solid var(--border); }

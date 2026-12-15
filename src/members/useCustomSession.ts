@@ -3,7 +3,8 @@ import { onBeforeRouteLeave, onBeforeRouteUpdate, useRouter } from 'vue-router'
 import { ApiError } from '../api/client'
 import { artwork, loadCustom, saveCustom, type CustomSnapshot } from '../api/customMembers'
 import type { Catalog } from './catalog'
-import { defaults, growthBase, imagePrefix, newMember, payload, type CustomMember, type Slot } from './custom'
+import { defaults, growthBase, imagePrefix, keepAwakenedArt, newMember, payload, type CustomMember, type Slot } from './custom'
+import { renderCrop } from './customCrop'
 import { customDraft, type CustomDraft } from './customDrafts'
 import { restoreGrowth } from './growth'
 import { createLibrary } from './skillTemplates'
@@ -52,9 +53,10 @@ export function useCustomSession(props: { identity?: number; l: MemberText }, da
       || (member.lead && !data.centers.ja.description[member.lead]) || !member.art) throw Error('Invalid draft')
     restoreGrowth(member.growth, defaults(data, base))
     const restored = structuredClone({ ...member, kind })
+    restored.frames ??= {}
     // Older drafts could contain only the secondary upload and could never be submitted.
     if (local && !restored.art.main && restored.art.awakened?.startsWith(imagePrefix)) {
-      restored.art = { main: restored.art.awakened }
+      keepAwakenedArt(restored, restored.art.awakened)
       restored.awakenedOnly = true
     }
     form.value = restored
@@ -113,6 +115,11 @@ export function useCustomSession(props: { identity?: number; l: MemberText }, da
       const image = form.value.art[slot]
       if (image && !image.startsWith(imagePrefix)) {
         const latest = saved.value.art[slot]
+        if (latest !== image) {
+          const frame = saved.value.frames?.[slot]
+          if (frame) form.value.frames[slot] = { ...frame }
+          else delete form.value.frames[slot]
+        }
         if (latest) form.value.art[slot] = latest
         else delete form.value.art[slot]
       }
@@ -154,7 +161,20 @@ export function useCustomSession(props: { identity?: number; l: MemberText }, da
     busy.value = true
     error.value = ''
     try {
-      const snapshot = await saveCustom(version.value, identity, payload(form.value, changes))
+      const document = payload(form.value, changes)
+      for (const slot of ['main', 'awakened'] as const) {
+        const frame = document.frames[slot]
+        if (frame?.mode !== 'crop') continue
+        const previous = saved.value?.frames?.[slot]
+        if (previous?.mode === 'crop' && saved.value?.art[slot] === document.art[slot]
+          && previous.zoom === frame.zoom && previous.x === frame.x && previous.y === frame.y) {
+          frame.rendered = previous.rendered
+        } else {
+          try { frame.rendered = await renderCrop(source(slot)!, frame) }
+          catch { throw Error(tr('无法读取原画，请重新载入或更换图片。','画像を再読み込みしてください。','Reload or replace the original artwork.')) }
+        }
+      }
+      const snapshot = await saveCustom(version.value, identity, document)
       repository.value = snapshot
       assign(snapshot.document.members[snapshot.id], snapshot.base_commit_sha)
       message.value = tr('已提交','保存済み','Committed') + ' · ' + snapshot.base_commit_sha.slice(0, 8)

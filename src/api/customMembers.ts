@@ -10,8 +10,8 @@ export interface CustomSnapshot {
   }
 }
 const path = '/api/v1/members/custom'
-export function artwork(id: number, slot: Slot, ref: string) {
-  return path + '/' + id + '/art/' + slot + '?ref=' + encodeURIComponent(ref)
+export function artwork(id: number, slot: Slot, ref: string, cropped = false) {
+  return path + '/' + id + '/art/' + slot + '?ref=' + encodeURIComponent(ref) + (cropped ? '&cropped=true' : '')
 }
 export async function loadCustom() {
   const snapshot = await request<CustomSnapshot>(path)
