@@ -10,9 +10,25 @@ const vite = await createServer({
 const { customCard, growthBase, newMember, activeSlot, starCount, defaults, payload, imagePrefix } =
   await vite.ssrLoadModule('/src/members/custom.ts')
 const { createLibrary } = await vite.ssrLoadModule('/src/members/skillTemplates.ts')
+const { buildIndex } = await vite.ssrLoadModule('/src/members/search.ts')
 const { previewEdits, editableFields, evaluateEdits } = await vite.ssrLoadModule('/src/members/editor.ts')
 await vite.close()
 const data = JSON.parse(readFileSync(new URL('../src/members/catalog-59.4.json', import.meta.url), 'utf8'))
+
+test('the name picker covers every role ID and groups all versions by character', () => {
+  const index = buildIndex(data)
+  const allIds = Object.keys(data.people)
+  assert.equal(allIds.length, 286)
+  assert.deepEqual(index.options.who.map(o => o.id), allIds)
+  const grouped = index.groups.flatMap(g => g.members.flatMap(m => m.ids))
+  assert.deepEqual(grouped.sort((a,b) => +a - +b), allIds)
+  const muse = index.groups.find(g => g.name === "μ's")
+  assert.equal(muse.members.length, 9)
+  assert.ok(muse.members.some(m => m.search.includes('小鸟')))
+  for (const text of index.texts) {
+    assert.ok(allIds.every(id => text.person(+id).trim().length > 0))
+  }
+})
 
 test('all 15 combinations select a normal growth base with the appropriate level cap', () => {
   for (const [i, rarity] of ['N','R','SR','SSR','UR'].entries()) {

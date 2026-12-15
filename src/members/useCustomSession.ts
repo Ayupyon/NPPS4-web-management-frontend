@@ -10,8 +10,8 @@ import { createLibrary } from './skillTemplates'
 import type { Changes } from './editor'
 import type { MemberText } from './text'
 
-export function useCustomSession(props: { identity?: number; data: Catalog; l: MemberText }) {
-  const { identity, data } = props
+export function useCustomSession(props: { identity?: number; l: MemberText }, data: Catalog) {
+  const { identity } = props
   const router = useRouter()
   const tr: MemberText['tr'] = (...args) => props.l.tr(...args)
   const form = ref(newMember(data))

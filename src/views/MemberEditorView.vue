@@ -28,7 +28,7 @@ onMounted(() => window.scrollTo(0, 0))
         </select>
       </div>
     </header>
-    <CustomMemberEditor v-if="custom" :identity="customId" :data="index.data" :l="l" />
+    <CustomMemberEditor v-if="custom" :identity="customId" :index="index" :l="l" />
     <MemberEditor v-else-if="card" :card="card" :data="index.data" :l="l" />
     <p v-else class="panel-card" role="alert">{{ l.t('此编号没有对应卡片') }}</p>
   </div>

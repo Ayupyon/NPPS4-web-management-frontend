@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { artwork } from '../api/customMembers'
-import { cardLevelCap, colors, rarities, statsAt, type Card, type Catalog } from './catalog'
+import { cardLevelCap, colors, rarities, statsAt, type Card } from './catalog'
 import { activeSlot, customCard, defaults, growthBase, type Slot } from './custom'
 import { editableFields, evaluateEdits, previewEdits, type Group } from './editor'
 import { buildGrowth, cellEdits } from './growth'
+import type { MemberIndex } from './search'
 import { isSkill, typeLabel } from './skillTemplates'
 import type { MemberText } from './text'
 import { useCustomSession } from './useCustomSession'
@@ -13,17 +14,18 @@ import CustomPortrait from './CustomPortrait.vue'
 import GrowthChart from './GrowthChart.vue'
 import GrowthEditor from './GrowthEditor.vue'
 import MemberFields from './MemberFields.vue'
+import MemberPicker from './MemberPicker.vue'
 import MemberStats from './MemberStats.vue'
 import SkillComparison from './SkillComparison.vue'
 import SkillTypeDialog from './SkillTypeDialog.vue'
 
-const props = defineProps<{ identity?: number; data: Catalog; l: MemberText }>()
-const { data } = props
+const props = defineProps<{ identity?: number; index: MemberIndex; l: MemberText }>()
+const { data } = props.index
 const t = (s: string) => props.l.t(s)
 const leaderOption = (text: string) => text.replace('{{effect_value}}', 'X')
 const tr: MemberText['tr'] = (...args) => props.l.tr(...args)
 const { form, edits, repository, saved, ready, busy, dirty, draft, changed, message, error, offline,
-  remoteError, conflict, source, refresh, saveDraft, reset, publish, library, keepLocal } = useCustomSession(props)
+  remoteError, conflict, source, refresh, saveDraft, reset, publish, library, keepLocal } = useCustomSession(props, data)
 const group = ref<'profile' | Group>('profile')
 const tabs = computed(() => [
   { id:'profile', label:tr('资料与卡面','基本情報・画像','Profile & art') },
@@ -44,7 +46,21 @@ const baseLevels = computed(() => defaults(data, base.value).levels)
 const cap = computed(() => cardLevelCap(base.value, data))
 const full = computed(() => base.value.stats[base.value.stats.length - 1][0])
 const name = computed(() => form.value.name.trim() || tr('未命名社员','名前未設定','Untitled member'))
-const names = computed(() => Object.keys(data.people).map(id => props.l.person(+id)))
+const choosingName = ref(false)
+const chosenId = ref<string>()
+// A custom name remains free text. Keep the exact version highlighted for this session.
+const nameSelection = computed(() => {
+  const value = form.value.name.trim()
+  const matches = (id: string) => props.index.texts.some(text => text.person(+id) === value)
+  const id = chosenId.value && matches(chosenId.value) ? chosenId.value
+    : props.index.options.who.find(option => matches(option.id))?.id
+  return id ? [id] : []
+})
+function chooseName(id: string) {
+  chosenId.value = id
+  form.value.name = props.l.person(+id)
+  choosingName.value = false
+}
 const slot = computed(() => activeSlot(form.value, awake.value))
 const unskilled = computed(() => customCard(base.value, form.value))
 const unit = computed(() => library.resolve(unskilled.value, form.value.sid).card)
@@ -228,11 +244,16 @@ async function submit() {
 
       <section v-if="group==='profile'" class="profile">
         <div class="pair">
-          <label>{{tr('社员名称','部員名','Member name')}} <span class="required">*</span>
-            <input id="memberName" class="input" v-model="form.name" list="memberNames" maxlength="80" required
-              :placeholder="tr('输入名字或选择已有角色','名前を入力または選択','Enter a name or choose a character')" />
-            <datalist id="memberNames"><option v-for="n in names" :key="n" :value="n" /></datalist>
-          </label>
+          <div>
+            <label for="memberName">{{tr('社员名称','部員名','Member name')}} <span class="required">*</span></label>
+            <div class="name-field">
+              <input id="memberName" class="input" v-model="form.name" maxlength="80" required autocomplete="off"
+                :placeholder="tr('输入名字或选择角色','名前を入力または選択','Enter a name or choose')"
+                aria-haspopup="dialog" aria-keyshortcuts="ArrowDown" @keydown.down.prevent="choosingName=true" />
+              <button type="button" id="chooseName" aria-haspopup="dialog" :aria-expanded="choosingName"
+                @click="choosingName=true">{{ t('按团体选择') }} <span aria-hidden="true">▾</span></button>
+            </div>
+          </div>
           <label>{{tr('卡片称号','カード名','Card title')}}
             <input id="memberTitle" class="input" v-model="form.title" maxlength="80" :placeholder="tr('选填','任意','Optional')" />
           </label>
@@ -351,6 +372,8 @@ async function submit() {
       :disabled="!repository || busy || uploading || invalid || !complete || conflict || !changed"
       @click="reviewMember">{{identity ? tr('提交修改','更新','Update') : tr('创建社员','作成','Create member')}}</button>
   </div>
+  <MemberPicker v-if="choosingName" facet="who" single-role :index="index" :l="l" :filters="{ who: nameSelection }"
+    @choose="chooseName" @close="choosingName=false" />
   <SkillTypeDialog v-if="typeDialog" :l="l" :card="unskilled" :data="data" :library="library"
     :current="form.sid" @apply="changeSkill" @cancel="typeDialog=false" />
   <dialog class="panel-card zoom-modal" ref="zoom" @click.self="zoom?.close()">
@@ -425,6 +448,11 @@ async function submit() {
 .settings :is(label,h3) { font-size: .91rem; font-weight: 650; min-width: 0; }
 .settings :is(.input,.select,.switches) { margin-top: .46rem; }
 .settings :is(.input,select) { font-size: .94rem; }
+.name-field { display: flex; align-items: stretch; margin-top: .46rem; }
+.name-field .input { min-width: 0; margin: 0; border-radius: var(--bulma-input-radius) 0 0 var(--bulma-input-radius); }
+.name-field button { flex: none; padding-inline: .7rem; background: #fff6fa; border: 1px solid #f2bad2; border-left: 0;
+  border-radius: 0 6px 6px 0; color: #b72462; font-size: .82rem; font-weight: 650; }
+.name-field button:hover { background: var(--smile-soft); }
 .required { color: #ce256b; }
 .switches { gap: .38rem; }
 .switches .button { font-weight: 650; padding-inline: .75rem; }

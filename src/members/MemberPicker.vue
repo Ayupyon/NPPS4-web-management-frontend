@@ -5,8 +5,8 @@ import type { MemberText } from './text'
 import type { MemberIndex, Role } from './search'
 import MemberAvatar from './MemberAvatar.vue'
 
-const props = defineProps<{ facet: Facet; index: MemberIndex; filters: Filters; l: MemberText }>()
-const emit = defineEmits<{ close: []; apply: [values?: string[]] }>()
+const props = defineProps<{ facet: Facet; index: MemberIndex; filters: Filters; l: MemberText; singleRole?: boolean }>()
+const emit = defineEmits<{ close: []; apply: [values?: string[]]; choose: [id: string] }>()
 const modal = ref<HTMLDialogElement>()
 const search = ref('')
 const categories = ['全部', ...Object.keys(specialGroups)]
@@ -44,9 +44,11 @@ function set(ids: string[], mode: 'all' | 'none' | 'invert' = 'all') {
   }
 }
 function checked(ids: string[]) {
+  if (props.singleRole) return ids.some(id => draft.value.has(id))
   return ids.every(id => draft.value.has(id))
 }
 function toggle(ids: string[]) {
+  if (props.singleRole) return emit('choose', ids[0])
   set(ids, checked(ids) ? 'none' : 'all')
 }
 function expand(name: string) {
@@ -69,7 +71,7 @@ onMounted(() => modal.value?.showModal())
     @click.self="emit('close')">
     <div class="picker-layout">
       <div class="line">
-        <h2 id="picker-title" class="has-text-weight-bold">{{ l.t(labels[facet]) }}</h2>
+        <h2 id="picker-title" class="has-text-weight-bold">{{ singleRole ? l.tr('选择角色','部員を選択','Choose character') : l.t(labels[facet]) }}</h2>
         <div v-if="facet === 'who'" class="buttons has-addons range-tabs mb-0">
           <button class="button is-small mb-0" :class="{ 'is-active': grouped }" @click="grouped = true">{{ l.t('按团体') }}</button>
           <button class="button is-small mb-0" :class="{ 'is-active': !grouped }" @click="grouped = false">{{ l.t('按角色 ID') }}</button>
@@ -83,7 +85,7 @@ onMounted(() => modal.value?.showModal())
           :aria-pressed="category === name" :data-category="name"
           @click="category = name">{{ l.t(name) }}</button>
       </nav>
-      <div class="line">
+      <div v-if="!singleRole" class="line">
         <button class="button is-small is-light" @click="set(visible)">{{ l.t('全选') }}</button>
         <button class="button is-small is-light" @click="set(visible, 'none')">{{ l.t('全不选') }}</button>
         <button class="button is-small is-light" @click="set(visible, 'invert')">{{ l.t('反选') }}</button>
@@ -96,9 +98,9 @@ onMounted(() => modal.value?.showModal())
             <div class="line group-head">
               <button class="line expand" :aria-expanded="!!search || expanded.has(group.name)" @click="expand(group.name)">
                 <span>{{ search || expanded.has(group.name) ? '▾' : '▸' }}</span>{{ l.t(group.name) }}
-                <span class="tag is-light">{{ selected(group.members) }} / {{ group.members.length }}</span>
+                <span class="tag is-light"><template v-if="!singleRole">{{ selected(group.members) }} / </template>{{ group.members.length }}</span>
               </button>
-              <button class="button is-small is-ghost" @click="toggle(group.members.flatMap(m => m.ids))">
+              <button v-if="!singleRole" class="button is-small is-ghost" @click="toggle(group.members.flatMap(m => m.ids))">
                 {{ l.t(checked(group.members.flatMap(m => m.ids)) ? '取消全选' : '全选') }}
               </button>
             </div>
@@ -113,6 +115,13 @@ onMounted(() => modal.value?.showModal())
             </div>
           </section>
         </template>
+        <div v-else-if="singleRole">
+          <button v-for="opt in options" :key="opt.id" class="line choice role-choice" :data-opt="opt.id"
+            :aria-pressed="draft.has(opt.id)" :class="{ chosen: draft.has(opt.id) }" @click="emit('choose', opt.id)">
+            {{ l.option('who', opt.id) }}
+            <small class="ml-auto">{{ l.count(opt.count) }}</small>
+          </button>
+        </div>
         <div v-else :class="{ 'special-choices': facet === 'tag' }">
           <label v-for="opt in options" :key="opt.id" class="line choice" :class="{ chosen: draft.has(opt.id) }">
             <input type="checkbox" :data-opt="opt.id" :checked="draft.has(opt.id)" @change="toggle([opt.id])" />
@@ -122,9 +131,9 @@ onMounted(() => modal.value?.showModal())
         </div>
       </div>
       <footer class="line">
-        <button class="button is-small is-ghost" @click="emit('apply')">{{ l.t('恢复不限') }}</button>
+        <button v-if="!singleRole" class="button is-small is-ghost" @click="emit('apply')">{{ l.t('恢复不限') }}</button>
         <button class="button is-small is-light ml-auto" @click="emit('close')">{{ l.t('取消') }}</button>
-        <button class="button is-small is-primary" @click="confirm">{{ l.t('应用筛选') }}</button>
+        <button v-if="!singleRole" class="button is-small is-primary" @click="confirm">{{ l.t('应用筛选') }}</button>
       </footer>
     </div>
   </dialog>
@@ -151,6 +160,7 @@ section { border-bottom: 1px solid var(--border); }
 .person { --size: 36px; gap: .8rem; line-height: 1.25; overflow-wrap: anywhere; }
 .person :deep(.symbol) { display: none; }
 .choice { cursor: pointer; border-color: transparent; }
+.role-choice { width: 100%; overflow-wrap: anywhere; }
 small { color: var(--ink-soft); display: block; white-space: nowrap; }
 .person:hover, .choice:hover { background: var(--cream); }
 .person:not([aria-pressed=false]), .chosen { background: var(--smile-soft); border-color: var(--smile); }
