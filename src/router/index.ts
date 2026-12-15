@@ -13,6 +13,17 @@ const router = createRouter({
     { path: '/items', name: 'items', component: () => import('../views/ItemsListView.vue'), meta: { requiresAuth: true } },
     { path: '/items/new/:kind(general|recovery)', name: 'item-new', component: () => import('../views/ItemEditorView.vue'), meta: { requiresAuth: true } },
     { path: '/items/:kind(general|recovery)/:itemId(\\d+)', name: 'item-edit', component: () => import('../views/ItemEditorView.vue'), meta: { requiresAuth: true } },
+    {
+      path: '/members',
+      component: () => import('../views/MembersListView.vue'),
+      meta: { requiresAuth: true },
+      children: [
+        { path: '', name: 'members', component: () => import('../members/MemberWorkspace.vue') },
+        { path: 'custom/new', name: 'custom-new', component: () => import('../views/MemberEditorView.vue') },
+        { path: 'custom/:customId(\\d+)/edit', name: 'custom-edit', component: () => import('../views/MemberEditorView.vue') },
+        { path: ':unitId(\\d+)/edit', name: 'member-edit', component: () => import('../views/MemberEditorView.vue') },
+      ],
+    },
     { path: '/:pathMatch(.*)*', redirect: '/monitor' },
   ],
 })

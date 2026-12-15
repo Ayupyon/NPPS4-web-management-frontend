@@ -33,6 +33,30 @@ NPPS4 Web 管理后台是基于 Vue 3 + Vite + TypeScript 构建的管理前端�
   - **曲目编辑器（`/songs/new`、`/songs/:trackId`）**：编辑曲目元数据与多难度设置（`src/components/SettingPanel.vue`）、Hits / B-Side 条目（`src/components/EntryEditor.vue`）及目标奖励（`src/components/GoalRewardsEditor.vue`）；支持音频/标题图/封面上传、官方资源「还原官方」、谱面 JSON 上传与实时校验及密度直方图预览（`src/components/DensityChart.vue`）。
   - **B-Side 轮换管理弹窗**（`src/components/RotationsModal.vue`）：在线编辑 `songs/global/rotations.json`，校验轮换组与 `base_date` 唯一性并提交至 GitHub。
   - **顶部静态资源同步栏**（`src/components/AssetsSyncBar.vue`）：展示服务器当前加载的 catalog 版本、GitHub 最新 commit 与构建工作流状态，支持点击「立即同步到服务器」触发服务端同步。
+- **社员管理**（`/members`，部署后为 `/admin/members`）
+  - 登录后可查阅 59.4 的 4,003 张卡。默认展示常用四类共 3,828 张，练习用卡、服装卡和 LIVE ARENA 对手可单独勾选。
+  - 团队下方可直接多选年级。小队筛选包含补充分类，可在「更多条件」中选择小队来源。技能筛选中仅「额外主唱技能」提供选项搜索，主搜索框可直接输入 `技能:58` 或 `主唱:40`。
+  - 「特殊分组」提供成员组合、歌曲组合、联动作品和特殊身份。相同成员组合的不同名称可以搜到同一项。切换分类保留勾选，「恢复不限」清除此条件。卡片详情和主唱技能仍使用原始标签。
+  - 支持中日英切换和混合检索。输入 `127` 或 `ID:132` 可跨筛选直达同一张卡，清空编号返回原筛选。可按团体选角色，按小队和分类来源、整套或前后半、技能和主唱条件筛选。
+  - 可切换网格与列表、查看双人合卡和原版主唱效果。属性与技能等级按每张卡的实际数据限制输入。可突破的 UR 支持 Lv.500，默认使用突破曲线 1。超过常规技能上限的数值用于预览临时提升。
+  - 从卡片详情点击「编辑数值」进入 `/members/:unitId/edit`。例如 No.127 对应 `/members/132/edit`。返回图鉴保留本次检索和分页。
+  - 点击「＋ 自定义社员」进入 `/members/custom/new`。未上传时显示白底卡面，按属性、稀有度和觉醒状态叠加客户端卡框。请上传不含卡框、星级和属性标识的 PNG 原画。默认共用一张原画，也可上传独立觉醒图或选择「仅觉醒」。
+  - 每张卡面可选「固定尺寸」或「自由裁切」。固定尺寸要求 512 × 720 像素。自由裁切支持任意比例，在左侧卡框或放大预览中拖动原图，方向键微调，滑杆缩放至 100%–500%。100% 表示等比铺满卡框。点击「重置裁切」恢复居中。放大后可切换查看原图。
+  - PNG 单张最多 20 MiB。自由裁切不限原图像素尺寸，大图需能在当前浏览器中解码。草稿和仓库保留原图及取景参数。自由裁切提交时另存 512 × 720 的纯画面，预览图层不写入原画或裁切图。
+  - 「社员名称」可以直接输入，也可点击「按团体选择」或按方向键 ↓ 打开图鉴同款角色选择器。按团体浏览头像、搜索名字或别名，或切换到「按角色 ID」查看全部 286 个 ID。点选后填入当前语言下的名称，可继续修改。
+  - 「卡片种类」沿用图鉴七类，按同种类、稀有度和属性的现有卡初始化成长、技能和主唱。选择角色名称仅填入文字。切换种类时保留兼容的手动编辑，移除不兼容内容前需确认。技能数值独立保存，不参与图鉴共用技能同步。
+  - 通常卡和活动卡默认可觉醒，特典卡默认仅觉醒，三者均可切换。只向觉醒栏上传图片会自动勾选「仅觉醒」。BOX 限定卡和服装卡固定为仅觉醒 UR。练习用卡和 LIVE ARENA 对手只有一个状态，没有觉醒阶段。
+  - 练习用卡、服装卡和 LIVE ARENA 对手只编辑 Lv.1 数值，无主唱。练习用卡可选技能经验模板，部分稀有度支持 All 属性。服装卡和对手没有卡片技能。
+  - 「保存草稿」将原图和编辑内容保存在本机 IndexedDB。新建页保留一份草稿，已提交的社员各有独立草稿。确认创建后可从「已创建的社员」再次打开。仓库冲突时先刷新版本，再选择保留编辑或载入仓库版本。
+  - 「基础属性」默认使用「原版成长」。修改常规满级的 HP、Smile、Pure 或 Cool 后，同一属性在各级按相同差值增减。仅有 Lv.1 的卡直接编辑该级。
+  - 「自定义成长」可添加或删除关键等级。对修改过的属性，在相邻关键等级之间线性插值并四舍五入。其余区间和属性沿用「原版成长」的结果。
+  - 「逐级编辑」在自定义成长的结果上覆盖指定等级。批量调整支持固定增减、按比例调整（110% 表示提高 10%）、保留两端的区间插值和还原区间。可撤销最近一次批量操作。
+  - 切换模式保留各模式的输入，预览只显示所选模式的结果。拖动成长曲线下方的滑块可对照各等级的原值和编辑值。技能参数按等级单独修改，主唱技能保留原属性和目标。点击「查看改动」可定位到各模式的修改项。
+  - 发动阈值随技能显示秒、NOTE、COMBO、分、PERFECT 或星星 PERFECT。连锁发动不显示阈值。技能经验保留原值，载入旧草稿时会忽略经验改动并保留其他有效修改。
+  - 「更改技能类型」按 59.4 图鉴中的效果和发动条件筛选模板，载入各等级的参数。填写栏下方按等级对照原版技能与当前值，标明原技能缺少的等级。原有技能名称与共用范围保留。
+  - 共用技能默认只改当前卡。同步时核对原技能 ID、稀有度、特典身份及头像。模板不同的卡会替换整套技能参数，模板相同的卡只同步有变化的参数。其他卡的基础属性、成长和主唱设置保持不变。
+  - 「保存草稿」仅写入当前浏览器。「保存覆盖配置」经确认后调用 Admin API，把本卡的修改以及确认的同组技能写入 static-resources。两种保存操作独立，保存后均回到单卡模式。「恢复原值」后保存覆盖配置可移除仓库中本卡的修改。
+  - 有仓库配置时优先载入，仍可显式载入不同的本地草稿。版本冲突时保留输入，刷新版本后核对再保存。卡片详情可切换覆盖配置和原版数据，检索仍以 59.4 图鉴为准。保存配置不会直接修改游戏数据库。
 - **道具管理工作台**（`src/views/ItemsListView.vue`、`src/views/ItemEditorView.vue`、`src/api/items.ts`）
   - **卡片式道具列表（`/items`）**：复用 `AssetsSyncBar.vue`，提供「常规道具 (`general`)」与「LP 回复道具 (`recovery`)」主标签页，支持关键词、子类型、来源（官方/自制）与状态（活跃/已归档）筛选（持久化至 `sessionStorage`），响应式卡片网格（`src/components/ItemCard.vue`，默认 `24 / 48 / 96` 卡片分页），展示图标预览（含加载失败占位）、来源/覆写/归档徽章、子类型与效果摘要（如 `LP +100%`）、游戏内可用状态徽章，以及编辑/归档/删除快捷操作（核心货币 ID `2/3/4` 锁定保护）。
   - **分栏式道具编辑器（`/items/new/:kind`、`/items/:kind/:itemId`）**：左栏实时预览 `ItemCard` 与多槽位图标（支持复用官方路径或上传/移除自定义 PNG 覆写）；右栏分组编辑基础元数据、`recovery` / `general` 参数及可折叠扩展子表（`buff`、`unit_reinforce`、`unit_enhance`、`change_delegate`、`user_rank_up`、`item_exchange`、`lottery_ticket`、`expire`）；官方道具支持「还原官方」至 59.4 基线。
@@ -110,8 +134,9 @@ web-management/
     │   ├── SongDeleteModal.vue   # 曲目下架与硬删除确认弹窗
     │   ├── songEditorTypes.ts    # 曲目编辑器草稿模型与辅助函数
     │   └── echarts-setup.ts      # ECharts 按需注册与调色板常量
+    ├── members/                  # 社员图鉴数据、检索、三语文案与详情组件
     ├── router/
-    │   └── index.ts              # 路由表与登录守卫（/monitor、/songs/*、/items/*）
+    │   └── index.ts              # 路由表与登录守卫（/monitor、/songs/*、/items/*、/members）
     ├── stores/
     │   └── auth.ts               # 管理员认证状态与 401 全局拦截
     ├── styles/
@@ -120,11 +145,15 @@ web-management/
         ├── ItemEditorView.vue    # 分栏式新建自制道具与道具编辑页
         ├── ItemsListView.vue     # 卡片式道具列表与筛选工作台
         ├── LoginView.vue         # 管理员登录页
+        ├── MemberEditorView.vue  # 卡片数值编辑与本地草稿
+        ├── MembersListView.vue   # 社员管理与图鉴数据按需加载
         ├── MonitorView.vue       # 监测主工作台
         ├── SongsListView.vue     # 歌曲列表与筛选工作台
         └── SongEditorView.vue    # 新增自制曲与曲目编辑页
 tests/
 ├── itemUtils.test.mjs            # 道具辅助函数与校验/409 解析单元测试
+├── memberEditor.test.mjs         # 数值校验、预览和草稿隔离测试
+├── members.test.mjs              # 社员检索、分类、合卡与等级数据回归测试
 └── rotationUtils.test.mjs        # B-Side 轮换日期与周期单元测试
 ```
 
@@ -178,6 +207,17 @@ npm run preview
 - **曲目与谱面**：`GET /api/v1/songs`、`POST /api/v1/songs`、`GET /api/v1/songs/{track_id}`、`PUT /api/v1/songs/{track_id}`、`PATCH /api/v1/songs/{track_id}/status`、`DELETE /api/v1/songs/{track_id}`、`GET /api/v1/songs/{track_id}/charts/{filename}`
 - **校验、模板、资源预览与轮换**：`POST /api/v1/songs/validate-beatmap`、`GET /api/v1/songs/reward-templates`、`GET /api/v1/songs/preview-asset`、`GET /api/v1/songs/rotations`、`PUT /api/v1/songs/rotations`
 - **道具目录管理（`src/api/items.ts`）**：`GET /api/v1/items`、`GET /api/v1/items/{kind}/{item_id}`、`POST /api/v1/items/{kind}`、`PUT /api/v1/items/{kind}/{item_id}`、`PATCH /api/v1/items/{kind}/{item_id}/archive`、`POST /api/v1/items/{kind}/{item_id}/restore`、`DELETE /api/v1/items/{kind}/{item_id}`、`GET /api/v1/items/assets/{path}`
+
+### 4.5 社员图鉴数据维护
+
+`src/members/catalog-59.4.json` 是随构建发布的公开游戏主数据快照，约 4 MB，进入社员页后单独请求。图鉴原值只读，编辑器在独立副本中预览草稿。请勿在静态资源中加入玩家信息或凭据。头像、卡面与合卡由浏览器从 [LLSIF Card Search](https://card.ganbaru.by/) 加载，图片不可用时仍可查阅数值。
+
+仓库已包含构建所需的数据。若需从核验过的 59.4 社员管理样例重新导入，可执行以下命令。导入脚本仅读取 HTML 内嵌的 JSON，排除图片缓存。更新版本时需同步核对脚本、页面的版本与数量校验，以及测试中的主数据摘要。
+
+```bash
+node scripts/import-member-catalog.mjs "路径/NPPS4-社员管理交互样例.html"
+npm test
+```
 
 ---
 
