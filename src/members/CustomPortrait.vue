@@ -31,7 +31,8 @@ watch(() => props.src, () => { failed.value = false })
           <circle r="22.5" fill="none" stroke-width="1" opacity=".65"/>
           <path v-if="color==='Smile'" fill="white" d="M0 14C-29-6-8-21 0-9 8-21 29-6 0 14Z"/>
           <path v-else-if="color==='Pure'" fill="white" d="M0-16Q3-3 14 0Q3 3 0 16Q-3 3-14 0Q-3-3 0-16Z"/>
-          <path v-else fill="white" d="M5-14A15 15 0 1 0 14 6A13 13 0 0 1 5-14Z"/>
+          <path v-else-if="color==='Cool'" fill="white" d="M5-14A15 15 0 1 0 14 6A13 13 0 0 1 5-14Z"/>
+          <path v-else fill="white" d="M0-15 4-5 15-4 7 3 9 14 0 8-9 14-7 3-15-4-4-5Z"/>
         </g>
       </g>
     </svg>

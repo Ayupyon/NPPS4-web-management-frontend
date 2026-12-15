@@ -44,12 +44,20 @@ export function useCustomSession(props: { identity?: number; l: MemberText }, da
   }
 
   function assign(member: CustomMember, ref: string, local?: CustomDraft) {
-    const base = growthBase(data, member.rarity, member.color)
+    // Schema 1 records written before the type selector were regular cards.
+    const kind = member.kind ?? 1
+    const base = growthBase(data, member.rarity, member.color, kind)
     const template = library.skills.get(member.sid)
     if (member.baseId !== base.id || (member.sid && (!template || !library.allowed(base,template)))
       || (member.lead && !data.centers.ja.description[member.lead]) || !member.art) throw Error('Invalid draft')
     restoreGrowth(member.growth, defaults(data, base))
-    form.value = structuredClone(member)
+    const restored = structuredClone({ ...member, kind })
+    // Older drafts could contain only the secondary upload and could never be submitted.
+    if (local && !restored.art.main && restored.art.awakened?.startsWith(imagePrefix)) {
+      restored.art = { main: restored.art.awakened }
+      restored.awakenedOnly = true
+    }
+    form.value = restored
     edits.value = Object.fromEntries(Object.entries(member.changes).map(([k, v]) => [k, String(v)]))
     draft.value = changed.value = !!local
     original.value = local ? local.original : JSON.stringify(saved.value)

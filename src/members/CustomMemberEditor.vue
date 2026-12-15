@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { artwork } from '../api/customMembers'
-import { cardLevelCap, colors, rarities, statsAt, type Card } from './catalog'
-import { activeSlot, customCard, defaults, growthBase, type Slot } from './custom'
+import { cardLevelCap, colors, kindOrder, kinds, rarities, statsAt, type Card } from './catalog'
+import { activeSlot, customCard, defaults, growthBase, imagePrefix, kindProfile, planPreset, type Slot } from './custom'
 import { editableFields, evaluateEdits, previewEdits, type Group } from './editor'
 import { buildGrowth, cellEdits } from './growth'
 import type { MemberIndex } from './search'
@@ -41,7 +41,20 @@ const picker = ref<HTMLDialogElement>()
 const review = ref<HTMLDialogElement>()
 const zoom = ref<HTMLDialogElement>()
 const plain = ref(false)
-const base = computed(() => growthBase(data, form.value.rarity, form.value.color))
+const profile = computed(() => kindProfile(data, form.value.kind))
+const single = computed(() => profile.value.locked || form.value.awakenedOnly)
+const base = computed(() => growthBase(data, form.value.rarity, form.value.color, form.value.kind))
+const initialLevel = computed(() => base.value.stats[1]?.[0] ?? 1)
+const kindHint = computed(() => {
+  switch (form.value.kind) {
+    case 5: return tr('固定 UR，获得时已觉醒，仅需觉醒卡面。','UR・覚醒済み、画像は1枚です。','UR, awakened on acquisition. One image.')
+    case 4: return tr('固定 Lv.1，无觉醒阶段和主唱，可选技能经验模板。','Lv.1 固定。覚醒・センターなし。特技経験値を選択可。','Lv.1, no awakening or leader. Optional skill EXP.')
+    case 6: return tr('固定 UR、Lv.1，只有觉醒卡面，无技能和主唱。','UR・Lv.1・覚醒済み。特技・センターなし。','Awakened UR, Lv.1. No skill or leader.')
+    case 7: return tr('固定 UR、Lv.1，无觉醒阶段、技能和主唱。','UR・Lv.1。覚醒・特技・センターなし。','UR, Lv.1. No awakening, skill or leader.')
+    case 3: return tr('默认仅觉醒。如有通常卡面，可取消勾选。','初期設定は覚醒済み。通常画像も設定できます。','Starts awakened by default. Normal art is optional.')
+    default: return tr('默认可觉醒。只上传觉醒卡面时自动设为仅觉醒。','覚醒画像のみの登録で覚醒済みになります。','Upload only awakened art to start awakened.')
+  }
+})
 const baseLevels = computed(() => defaults(data, base.value).levels)
 const cap = computed(() => cardLevelCap(base.value, data))
 const full = computed(() => base.value.stats[base.value.stats.length - 1][0])
@@ -65,6 +78,7 @@ const slot = computed(() => activeSlot(form.value, awake.value))
 const unskilled = computed(() => customCard(base.value, form.value))
 const unit = computed(() => library.resolve(unskilled.value, form.value.sid).card)
 const template = computed(() => library.skills.get(form.value.sid))
+const practiceSkills = computed(() => [...library.skills.values()].filter(c => c.kind === 4 && c.effect === 0))
 const levels = computed(() => data.skillLevels[form.value.sid] ?? [])
 const previewText = computed(() => ({ ...props.l, skill: (c: Card) => form.value.skillName.trim() || props.l.skill(c) }))
 const fields = computed(() => editableFields(unit.value, data))
@@ -92,68 +106,80 @@ const remembered = new Map<number, { name: string; edits: Record<string,string> 
 watch(form, () => {
   remembered.clear()
   awake.value = form.value.awakenedOnly
-  previewLevel.value = awake.value ? full.value : base.value.stats[1][0]
+  previewLevel.value = awake.value ? full.value : initialLevel.value
   level.value = 1
 })
 watch(awake, value => {
-  if (previewLevel.value === full.value || previewLevel.value === base.value.stats[1][0]) {
-    previewLevel.value = value ? full.value : base.value.stats[1][0]
+  if (previewLevel.value === full.value || previewLevel.value === initialLevel.value) {
+    previewLevel.value = value ? full.value : initialLevel.value
   }
 })
 
-function changeBase(rarity: string, color: string) {
-  const next = growthBase(data, rarity, color)
-  const f = form.value
-  if (next.id === f.baseId) return
-  if (rarity !== f.rarity) {
-    const max = cardLevelCap(next, data)
-    const dropped = cells.value.filter(cell => cell.lv > max)
-    if (dropped.length && !confirm(tr('切换后会移除超过新等级上限的编辑，继续吗？',
-      '新しい上限を超える編集が削除されます。続けますか？','Drop edits above the new level cap?'))) return
-    for (const cell of dropped) delete f.growth.edits[cell.key]
-    const keep = f.growth.levels.filter(n => n <= max && (!baseLevels.value.includes(n)
-      || cells.value.some(c => c.mode === 'custom' && c.lv === n)))
-    f.growth.levels = [...new Set([...defaults(data, next).levels, ...keep])].sort((a,b) => a-b)
-    if (max <= 100) f.growth.curve = 1
-  }
-  Object.assign(f, { rarity, color, baseId: next.id })
-  previewLevel.value = awake.value ? full.value : next.stats[1][0]
-}
-function setOnly(value: boolean) {
-  const art = form.value.art
-  if (value && art.awakened) {
-    if (art.main && !confirm(tr('仅保留觉醒图作为卡面，继续吗？','覚醒画像のみを残しますか？','Keep only the awakened artwork?'))) return
-    if (art.awakened === saved.value?.art.awakened && props.identity) {
-      // Reusing a remote image in another slot requires its original bytes.
-      void moveAwakened()
-      return
-    }
-    art.main = art.awakened
-    delete art.awakened
-  }
-  form.value.awakenedOnly = awake.value = value
-}
-async function moveAwakened() {
+// Digests are tied to their server-side slots. Moving the second image to main needs its bytes.
+async function asMainImage(image: string) {
+  if (image.startsWith(imagePrefix)) return image
   uploading.value = true
   try {
     const response = await fetch(source('awakened')!)
     if (!response.ok) throw Error()
     const blob = await response.blob()
-    const url = await new Promise<string>((resolve,reject) => {
+    return await new Promise<string>((resolve,reject) => {
       const reader = new FileReader()
       reader.onerror = reject
       reader.onload = () => resolve(String(reader.result))
       reader.readAsDataURL(blob)
     })
-    form.value.art = { main: url }
-    form.value.awakenedOnly = awake.value = true
-  } catch { error.value = tr('无法读取觉醒图','画像を取得できません','Artwork unavailable') }
-  finally { uploading.value = false }
+  } catch {
+    error.value = tr('无法读取觉醒图','画像を取得できません','Artwork unavailable')
+  } finally { uploading.value = false }
+}
+
+async function changeBase(rarity: string, color: string, kind = form.value.kind) {
+  const f = form.value
+  if (f.kind === kind && rarity === f.rarity && color === f.color) return
+  const plan = planPreset(data, f, edits.value, kind, rarity, color)
+  const { next } = plan
+  const warnings = []
+  if (plan.dropArt) warnings.push(next.awakenedOnly
+    ? tr('仅保留觉醒图。','覚醒画像のみを残します。','Keep only awakened art.')
+    : tr('仅保留通常图。','通常画像のみを残します。','Keep only normal art.'))
+  if (plan.dropValues) warnings.push(tr('不兼容的数值或技能编辑将被移除。','非対応の変更は削除されます。','Incompatible edits will be removed.'))
+  if (warnings.length && !confirm(warnings.join(' ') + tr('继续吗？','続けますか？',' Continue?'))) return
+  if (plan.single && next.art.awakened) {
+    if (next.awakenedOnly || !next.art.main) {
+      const image = await asMainImage(next.art.awakened)
+      if (!image) return
+      next.art.main = image
+    }
+    delete next.art.awakened
+  }
+  form.value = next
+  edits.value = plan.values
+}
+
+function changeKind(event: Event) {
+  const select = event.target as HTMLSelectElement
+  const kind = Number(select.value)
+  select.value = String(form.value.kind)
+  void changeBase(form.value.rarity, form.value.color, kind)
+}
+
+async function setOnly(value: boolean) {
+  if (profile.value.locked) return
+  const art = form.value.art
+  if (value && art.awakened) {
+    if (art.main && !confirm(tr('仅保留觉醒图作为卡面，继续吗？','覚醒画像のみを残しますか？','Keep only the awakened artwork?'))) return
+    const image = await asMainImage(art.awakened)
+    if (!image) return
+    form.value.art = { main: image }
+  }
+  form.value.awakenedOnly = awake.value = value
 }
 function changeImage(key: Slot, value?: string) {
   if (value) form.value.art[key] = value
   else delete form.value.art[key]
-  awake.value = form.value.awakenedOnly || key === 'awakened'
+  if (!form.value.art.main && form.value.art.awakened) void setOnly(true)
+  else awake.value = form.value.awakenedOnly || (key === 'awakened' && !!value)
 }
 function changeSkill(sid: number) {
   typeDialog.value = false
@@ -220,9 +246,11 @@ async function submit() {
           </div>
           <p v-if="form.title" class="muted cut">{{form.title}}</p>
           <div class="line switches mt-2">
-            <button v-if="!form.awakenedOnly" class="button is-small" :aria-pressed="!awake" @click="awake=false">{{t('未觉醒')}}</button>
-            <button class="button is-small" :disabled="form.awakenedOnly" :aria-pressed="awake" @click="awake=true">{{t('觉醒')}}</button>
+            <button v-if="!single" class="button is-small" :aria-pressed="!awake" @click="awake=false">{{t('未觉醒')}}</button>
+            <button v-if="!single || form.awakenedOnly" class="button is-small" :disabled="form.awakenedOnly" :aria-pressed="awake" @click="awake=true">{{t('觉醒')}}</button>
             <span v-if="form.awakenedOnly" class="muted">{{tr('仅觉醒','覚醒のみ','Awakened only')}}</span>
+            <span v-else-if="single" class="muted">{{tr('无觉醒阶段','覚醒なし','No awakening')}}</span>
+            <span class="tag is-light">{{t(kinds[form.kind])}}</span>
             <button class="button is-small is-light ml-auto expand" :aria-expanded="expanded" @click="expanded=!expanded">
               {{tr('数值','数値','Stats')}} {{expanded ? '⌃' : '⌄'}}
             </button>
@@ -237,7 +265,8 @@ async function submit() {
 
     <div class="panel-card settings">
       <nav class="line edit-tabs">
-        <button v-for="tab in tabs" :key="tab.id" :data-tab="tab.id" :aria-pressed="group===tab.id" @click="group=tab.id">
+        <button v-for="tab in tabs" :key="tab.id" :data-tab="tab.id" :aria-pressed="group===tab.id"
+          :disabled="(tab.id==='skill' && !profile.skill) || (tab.id==='leader' && !profile.leader)" @click="group=tab.id">
           {{tab.label}}<span v-if="tabInvalid(tab.id)" class="has-text-danger"> !</span>
         </button>
       </nav>
@@ -258,20 +287,33 @@ async function submit() {
             <input id="memberTitle" class="input" v-model="form.title" maxlength="80" :placeholder="tr('选填','任意','Optional')" />
           </label>
         </div>
+        <div class="kind-row">
+          <label>{{t('卡片种类')}}
+            <span class="select is-fullwidth">
+              <select id="cardKind" :value="form.kind" aria-describedby="kindHint" @change="changeKind">
+                <option v-for="id in kindOrder" :key="id" :value="id">{{t(kinds[+id])}}</option>
+              </select>
+            </span>
+          </label>
+          <div class="traits" id="kindHint">
+            <b>{{t(kinds[form.kind])}} · {{cap === 1 ? 'Lv.1' : 'Lv.1–' + cap}}</b>
+            <p>{{kindHint}}</p>
+          </div>
+        </div>
         <div class="pair">
           <div>
             <h3>{{t('稀有度')}}</h3>
             <div class="line switches rarities">
               <button v-for="r in rarities" :key="r" class="button" :data-rarity="r" :aria-pressed="form.rarity===r"
-                @click="changeBase(r,form.color)">{{r}}</button>
+                :disabled="!profile.rarities.includes(r)" @click="changeBase(r,form.color)">{{r}}</button>
             </div>
           </div>
           <div>
             <h3>{{t('属性')}}</h3>
             <div class="line switches attrs">
-              <button v-for="(c,i) in colors.slice(0,3)" :key="c" class="button" :class="c" :data-color="c"
+              <button v-for="(c,i) in profile.colors(form.rarity)" :key="c" class="button" :class="c" :data-color="c"
                 :aria-pressed="form.color===c" @click="changeBase(form.rarity,c)">
-                <span>{{['♥','✦','☾'][i]}}</span>{{c}}
+                <span>{{['♥','✦','☾','★'][i]}}</span>{{c}}
               </button>
             </div>
           </div>
@@ -279,17 +321,17 @@ async function submit() {
         <div class="art-settings">
           <div class="line">
             <h2 class="panel-title mb-0">{{tr('卡面原画','カード画像','Artwork')}} <span class="required">*</span></h2>
-            <label class="line ml-auto">
-              <input type="checkbox" id="onlyAwake" :checked="form.awakenedOnly"
+            <label v-if="!profile.locked || form.awakenedOnly" class="line ml-auto">
+              <input type="checkbox" id="onlyAwake" :checked="form.awakenedOnly" :disabled="profile.locked"
                 @change="($event.target as HTMLInputElement).checked=form.awakenedOnly;setOnly(!form.awakenedOnly)" />
               {{tr('仅觉醒','覚醒のみ','Awakened only')}}
             </label>
           </div>
           <p class="muted mt-2 mb-3">{{tr('只上传画面，星级和属性图标由系统叠加。','星と属性マークは自動で重なります。','Upload plain artwork. Stars and the attribute badge are added automatically.')}}</p>
-          <div class="pair" :class="{single:form.awakenedOnly}">
-            <ArtUpload :l="l" :label="form.awakenedOnly?t('觉醒'):tr('通常卡面','通常画像','Normal art')" :src="source('main')"
+          <div class="pair" :class="{single}">
+            <ArtUpload :l="l" :label="form.awakenedOnly?tr('觉醒卡面','覚醒画像','Awakened art'):tr('通常卡面','通常画像','Normal art')" :src="source('main')"
               :hint="tr('点击或拖入 PNG','PNGをドロップ','Click or drop a PNG')" @busy="uploading=$event" @change="changeImage('main',$event)" />
-            <ArtUpload v-if="!form.awakenedOnly" :l="l" :label="tr('觉醒卡面','覚醒画像','Awakened art')" :src="source('awakened')"
+            <ArtUpload v-if="!single" :l="l" :label="tr('觉醒卡面','覚醒画像','Awakened art')" :src="source('awakened')"
               :hint="tr('默认沿用通常卡面','未設定なら通常画像を使用','Defaults to normal art')" @busy="uploading=$event" @change="changeImage('awakened',$event)" />
           </div>
           <p class="muted mt-2">PNG · ≤ 20 MiB · {{tr('建议 512 × 720，预览居中裁切，保留原图','推奨 512 × 720、プレビューのみ中央切り抜き','512 × 720 recommended. Only the preview is center-cropped.')}}</p>
@@ -299,14 +341,27 @@ async function submit() {
       <section v-else-if="group==='stats'">
         <div class="line heading-row">
           <h2 class="panel-title mb-0">{{t('基础属性')}}</h2>
-          <span class="tag is-light">{{form.rarity}} · Lv.1–{{cap}}</span>
+          <span class="tag is-light">{{form.rarity}} · {{cap===1?'Lv.1':'Lv.1–'+cap}}</span>
           <span class="muted ml-auto">{{tr('成长基准','成長の基準','Growth base')}} · No.{{base.no}}</span>
         </div>
-        <GrowthEditor :key="base.id" v-model="form.growth" v-model:preview="previewLevel" :rows="curves"
+        <GrowthEditor v-if="cap>1" :key="base.id" v-model="form.growth" v-model:preview="previewLevel" :rows="curves"
           :defaults="baseLevels" :invalid="invalidCells" :base-invalid="fields.some(f=>f.group==='stats'&&result.invalid.has(f.key))" :l="l" />
         <p v-if="visible.length" class="muted my-3">{{tr('编辑满级数值','最大レベルの値','Base values at')}} · Lv.{{full}}</p>
       </section>
 
+      <section v-else-if="group==='skill' && form.kind===4" class="profile">
+        <label>{{t('技能经验获取')}}
+          <span class="select is-fullwidth">
+            <select id="practiceSkill" :value="form.sid" @change="changeSkill(+($event.target as HTMLSelectElement).value)">
+              <option value="0">{{t('无技能')}}</option>
+              <option v-for="c in practiceSkills" :key="c.sid!" :value="c.sid!">
+                {{l.skill(c)}} · {{c.color}} · +{{data.skillLevels[c.sid!][0][5]}} · ID {{c.sid}}
+              </option>
+            </select>
+          </span>
+        </label>
+        <p class="muted">{{tr('练习时按模板提供技能经验，经验值固定。','特技経験値は参照元で決まります。','The template determines skill EXP during practice.')}}</p>
+      </section>
       <section v-else-if="group==='skill'">
         <div class="line heading-row">
           <h2 class="panel-title mb-0">{{typeLabel(unit,l)}}</h2>
@@ -355,7 +410,7 @@ async function submit() {
       </section>
       <MemberFields v-if="visible.length" v-model="edits" :l="l" :result="result" :visible="visible"
         :baseline="tr('模板值','参照値','Template')" />
-      <GrowthChart v-if="group==='stats'" :key="base.id" v-model:preview="previewLevel" :original="original"
+      <GrowthChart v-if="group==='stats' && cap>1" :key="base.id" v-model:preview="previewLevel" :original="original"
         :rows="active" :initial="colors.indexOf(form.color)+1" :l="l" />
       <SkillComparison v-if="group==='skill' && template" :card="template" :data="data" :l="l" :edited="unit"
         :template-id="form.sid" :level="level" :fields="visible" :changes="result.changes" :invalid="result.invalid" />
@@ -394,7 +449,7 @@ async function submit() {
       :to="'/members/custom/'+key+'/edit'" @click="picker?.close()">
       <CustomPortrait :src="artwork(+key,'main',repository!.base_commit_sha)" :color="c.color" :rarity="c.rarity"
         :awake="c.awakenedOnly" :label="c.name" />
-      <span class="cut"><b>{{c.name}}</b> {{c.title}}<br><span class="muted">#{{key}} · {{c.rarity}} · {{c.color}}</span></span>
+      <span class="cut"><b>{{c.name}}</b> {{c.title}}<br><span class="muted">#{{key}} · {{t(kinds[c.kind ?? 1])}} · {{c.rarity}} · {{c.color}}</span></span>
       <span class="ml-auto">›</span>
     </router-link>
   </dialog>
@@ -405,6 +460,7 @@ async function submit() {
       <CustomPortrait v-if="form.art.awakened" :src="source('awakened')" :color="form.color" :rarity="form.rarity" awake :label="name" />
       <div>
         <b>{{name}} · {{form.rarity}} · {{form.color}}</b>
+        <p>{{t(kinds[form.kind])}} · {{form.awakenedOnly ? tr('仅觉醒','覚醒のみ','Awakened only') : single ? tr('无觉醒阶段','覚醒なし','No awakening') : tr('可觉醒','覚醒可能','Can awaken')}}</p>
         <p>{{form.title}}</p>
         <p>Lv.{{previewLevel}} · HP {{active[previewLevel-1][0]}}</p>
         <p v-for="(c,i) in colors.slice(0,3)" :key="c">{{c}} {{active[previewLevel-1][i+1]}}</p>
@@ -441,6 +497,11 @@ async function submit() {
 .edit-tabs { gap: 1.4rem; border-bottom: 1px solid var(--border); }
 .edit-tabs button { font-weight: 700; font-size: .95rem; color: var(--ink-soft); padding: 1.1rem .2rem .9rem; border-bottom: 3px solid transparent; }
 .edit-tabs [aria-pressed=true] { color: #c3276c; border-color: var(--smile); }
+.edit-tabs button:disabled { cursor: not-allowed; opacity: .45; }
+.kind-row { display: grid; grid-template-columns: minmax(155px, 34%) minmax(0, 1fr); gap: 1rem; align-items: center; }
+.traits { background: #fff6fa; border-left: 3px solid var(--brand); padding: .58rem .8rem; border-radius: 6px; font-size: .82rem; color: var(--ink-soft); }
+.traits b { color: #ac275e; }
+.summary .switches, .attrs { flex-wrap: wrap; }
 .heading-row { margin: 1.2rem 0 .95rem; }
 .profile { display: grid; gap: 1.55rem; margin: 1.5rem 0 .8rem; }
 .pair { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 1.4rem; }
@@ -487,6 +548,7 @@ dialog { width: min(94vw, 530px); font-size: .9rem; overflow-wrap: anywhere; }
   .preview-values:not(.expanded) { display: none; }
 }
 @media (max-width: 660px) {
+  .kind-row { grid-template-columns: minmax(0,1fr); gap: .55rem; }
   .pair { grid-template-columns: minmax(0,1fr); gap: 1rem; }
   .profile { gap: 1rem; margin-top: 1rem; }
   .edit-tabs { gap: .3rem; justify-content: space-between; flex-wrap: wrap; }
