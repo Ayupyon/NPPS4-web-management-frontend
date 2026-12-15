@@ -222,6 +222,7 @@ onDeactivated(() => {
         <div class="control"><button class="button is-primary">{{ t('检索') }}</button></div>
       </div>
       <div class="line ml-auto">
+        <router-link to="/members/custom/new" class="button is-small is-primary">＋ {{ l.tr('自定义社员','カスタム部員','Custom member') }}</router-link>
         <div class="select is-small">
           <select id="language" v-model="language" :aria-label="t('语言')">
             <option value="zh-CN">简体中文</option><option value="ja">日本語</option><option value="en">English</option>

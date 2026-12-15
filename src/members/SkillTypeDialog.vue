@@ -76,7 +76,7 @@ onMounted(()=>dialog.value?.showModal())
    <h2 id="chooseSkillTitle" class="panel-title mb-0">{{l.tr('更改技能类型','特技タイプを変更','Change skill type')}}</h2>
    <button class="delete ml-auto" :aria-label="t('关闭')" @click="emit('cancel')"></button>
   </div>
-  <p class="current-type">No.{{card.no}} · {{l.name(card)}}　{{l.tr('当前','現在','Current')}} · {{typeLabel(initial,l)}}</p>
+  <p class="current-type">{{card.no ? 'No.' + card.no + ' · ' + l.name(card) : card.name}}　{{l.tr('当前','現在','Current')}} · {{typeLabel(initial,l)}}</p>
   <div class="choice-grid">
    <label>{{l.tr('技能类型','特技タイプ','Skill type')}}
     <select id="skillType" v-model="effect" @change="update">
@@ -125,7 +125,7 @@ onMounted(()=>dialog.value?.showModal())
   <p class="muted note-type" v-if="source">{{l.tr('按模板载入各等级参数，可继续逐级修改。保留卡片原有技能名、基础属性和主唱技能。','参照元の各レベルの値を読み込みます。元の特技名、ステータス、センタースキルは維持されます。','Load all levels for editing. Existing skill name, stats and leader skill stay unchanged.')}}</p>
   <p class="muted note-type" v-else-if="effect===-1">{{l.tr('移除本卡的卡片技能，基础属性和主唱技能保持不变。','特技のみを外します。ステータスとセンタースキルは変わりません。','Remove this skill only. Stats and leader skill stay unchanged.')}}</p>
   <div class="line type-actions">
-   <button class="button is-small is-ghost" id="originalSkill" :disabled="sid===(card.sid??0)&&effect===card.effect" @click="restore">{{l.tr('选回原技能','元の特技','Original skill')}}</button>
+   <button v-if="card.no" class="button is-small is-ghost" id="originalSkill" :disabled="sid===(card.sid??0)&&effect===card.effect" @click="restore">{{l.tr('选回原技能','元の特技','Original skill')}}</button>
    <button class="button is-light ml-auto" @click="emit('cancel')">{{t('取消')}}</button>
    <button id="applySkillType" class="button is-primary" :disabled="sid===current||(!source&&effect!==-1)" @click="emit('apply',sid)">{{l.tr('应用到编辑器','適用','Apply')}}</button>
   </div>
