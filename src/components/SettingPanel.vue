@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { ATTRIBUTES, DIFFICULTIES, difficultyLabel, type EntryMode, type RewardTemplate } from '../api/songs'
+import randomFrame from '../random-frame.png'
+import swingRandomFrame from '../swing-random-frame.png'
+import { RANDOM_ALGORITHMS, randomChartError, toggleRandomChart } from '../randomChart'
 import DensityChart from './DensityChart.vue'
 import EntryEditor from './EntryEditor.vue'
 import { defaultEntry, type EditEntry, type EditSetting, type SettingUi } from './songEditorTypes'
@@ -31,6 +34,7 @@ const normalEntries = computed(() => props.setting.entries.filter((e) => e.mode 
 const specialEntries = computed(() => props.setting.entries.filter((e) => e.mode === 'special'))
 const reusable = computed(() => props.siblings.filter((s) => s._uid !== props.setting._uid && s.live_icon_asset))
 
+const randomError = computed(() => randomChartError(props.setting, props.ui.result))
 const stats = computed(() => props.ui.result?.stats ?? null)
 const pills = computed(() => {
   const s = stats.value
@@ -161,6 +165,38 @@ function onReuse(ev: Event) {
       </div>
     </div>
 
+    <div class="section-title mt-4">随机谱面</div>
+    <div class="is-flex is-align-items-center is-flex-wrap-wrap" style="gap: 1rem">
+      <div v-if="setting.random_chart?.enabled && coverSrc && !coverBroken" class="random-jacket">
+        <img :src="coverSrc" alt="随机谱面封面" />
+        <img :src="setting.swing_flag ? swingRandomFrame : randomFrame" alt="" />
+      </div>
+      <label class="checkbox is-size-7">
+        <input type="checkbox" :checked="setting.random_chart?.enabled"
+          :disabled="!setting.random_chart?.enabled && !!randomError"
+          @change="toggleRandomChart(setting, ($event.target as HTMLInputElement).checked)" />
+        启用随机谱面
+      </label>
+      <template v-if="setting.random_chart">
+        <label>
+          <span class="field-label-sm">随机星级 (1–12)</span>
+          <input v-model.number="setting.random_chart.stage_level"
+            type="number" min="1" max="12" class="input is-small" />
+        </label>
+        <label>
+          <span class="field-label-sm">随机算法</span>
+          <span class="select is-small">
+            <select v-model="setting.random_chart.algorithm" :disabled="!setting.random_chart.enabled">
+              <option v-for="algorithm in RANDOM_ALGORITHMS" :key="algorithm.value" :value="algorithm.value">{{ algorithm.label }}</option>
+            </select>
+          </span>
+        </label>
+      </template>
+    </div>
+    <p class="help" :class="{ 'is-danger': randomError && setting.random_chart?.enabled }" role="status">
+      {{ randomError || (ui.chartError ? '无法校验谱面' : ui.validating || ui.loadingChart ? '校验中…' : ui.result ? '当前谱面支持随机化' : '等待谱面校验') }}
+    </p>
+
     <!-- Beatmap -->
     <div class="section-title mt-4">谱面 Beatmap JSON</div>
     <div class="is-flex is-flex-wrap-wrap is-align-items-center mb-2" style="gap: 0.5rem">
@@ -231,6 +267,9 @@ function onReuse(ev: Event) {
 </template>
 
 <style scoped>
+.random-jacket { width: 102px; height: 102px; position: relative; }
+.random-jacket img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.random-jacket img:first-child { inset: 3%; width: 94%; height: 94%; }
 .cover-preview { width: 96px; height: 96px; border-radius: 12px; object-fit: cover; background: #f3ece8; }
 .cover-empty { display: flex; align-items: center; justify-content: center; color: var(--ink-soft); font-size: 0.75rem; text-align: center; }
 .file-btn { cursor: pointer; }

@@ -28,11 +28,12 @@ interface Filters {
   group: 'all' | number
   attribute: number | null
   origin: 'all' | SongOrigin
+  random: 'all' | 'enabled' | 'disabled'
   status: SongStatusFilter
   page: number
   pageSize: number
 }
-const defaults: Filters = { q: '', group: 'all', attribute: null, origin: 'all', status: 'all', page: 1, pageSize: 25 }
+const defaults: Filters = { q: '', group: 'all', attribute: null, origin: 'all', status: 'all', random: 'all', page: 1, pageSize: 25 }
 
 function restore(): Filters {
   try {
@@ -83,6 +84,7 @@ function buildQuery(): SongListQuery {
     attribute: filters.attribute ?? undefined,
     origin: filters.origin === 'all' ? undefined : filters.origin,
     status: filters.status,
+    random_enabled: filters.random === 'all' ? undefined : filters.random === 'enabled' ? 1 : 0,
     page: filters.page,
     page_size: filters.pageSize,
   }
@@ -118,7 +120,7 @@ watch(keyword, (v) => {
   }, 300)
 })
 watch(
-  () => [filters.group, filters.attribute, filters.origin, filters.status, filters.pageSize],
+  () => [filters.group, filters.attribute, filters.origin, filters.status, filters.random, filters.pageSize],
   () => {
     filters.page = 1
   },
@@ -143,7 +145,7 @@ function resetFilters() {
   Object.assign(filters, defaults)
 }
 const hasFilters = computed(
-  () => !!filters.q || filters.group !== 'all' || filters.attribute !== null || filters.origin !== 'all' || filters.status !== 'all',
+  () => !!filters.q || filters.group !== 'all' || filters.attribute !== null || filters.origin !== 'all' || filters.status !== 'all' || filters.random !== 'all',
 )
 
 function goPage(p: number) {
@@ -247,6 +249,13 @@ onBeforeUnmount(() => {
             <option value="archived">已归档</option>
           </select>
         </div>
+        <div class="select is-small">
+          <select v-model="filters.random" aria-label="随机谱面">
+            <option value="all">全部随机谱面状态</option>
+            <option value="enabled">已启用随机谱面</option>
+            <option value="disabled">未启用随机谱面</option>
+          </select>
+        </div>
         <button v-if="hasFilters" class="button is-small is-light" @click="resetFilters">清除筛选</button>
 
         <div class="ml-auto is-flex" style="gap: 0.5rem">
@@ -301,12 +310,13 @@ onBeforeUnmount(() => {
                 <div class="is-flex is-flex-wrap-wrap" style="gap: 0.25rem">
                   <span
                     v-for="d in sortedDiffs(it)"
-                    :key="d.difficulty"
+                    :key="it.difficulties.indexOf(d)"
                     class="diff-badge"
                     :style="{ '--attr': attributeOf(d.attribute_icon_id)?.color ?? '#9aa0b5' }"
                     :title="`${difficultyCode(d.difficulty)} ★${d.stage_level} · ${attributeOf(d.attribute_icon_id)?.label ?? '属性 ' + d.attribute_icon_id} · ${d.modes.join('/')}`"
                   >
                     {{ difficultyCode(d.difficulty) }}<span class="star">★{{ d.stage_level }}</span>
+                    <span v-if="d.random_chart?.enabled" class="ml-1 has-text-link" title="随机谱面">R★{{ d.random_chart.stage_level }}</span>
                   </span>
                 </div>
               </td>
