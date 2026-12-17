@@ -21,6 +21,7 @@ import {
   type SongSaveRequest,
   type Track,
 } from '../api/songs'
+import { randomChartError } from '../randomChart'
 import AppLayout from '../components/AppLayout.vue'
 import AssetsSyncBar from '../components/AssetsSyncBar.vue'
 import SettingPanel from '../components/SettingPanel.vue'
@@ -60,6 +61,7 @@ const baselineLabels = new Map<string, string>()
 const baseSha = ref<string | null>(null)
 /** Official/baseline asset paths captured at load time, used by "还原官方". */
 const baselineAssets = { sound: null as string | null, title: null as string | null }
+const initialSettings = new Map<string, { difficulty: number; empty: boolean }>()
 const baselineCover = new Map<string, string | null>()
 const references = ref<SongReferences | null>(null)
 const templates = ref<RewardTemplate[]>([])
@@ -175,10 +177,12 @@ function takeBaseline() {
   if (draft.value) flatten(JSON.parse(JSON.stringify(draft.value)), '', m)
   baselineMap.value = m
   baselineLabels.clear()
+  initialSettings.clear()
   baselineCover.clear()
   baselineAssets.sound = draft.value?.sound_asset ?? null
   baselineAssets.title = draft.value?.title_asset ?? null
   for (const s of draft.value?.settings ?? []) {
+    initialSettings.set(s._uid, { difficulty: s.difficulty, empty: !s.entries.length })
     baselineLabels.set(s._uid, difficultyCode(s.difficulty))
     baselineCover.set(s._uid, s.live_icon_asset)
     for (const e of s.entries) baselineLabels.set(e._uid, entryText(e))
@@ -632,11 +636,13 @@ function preflight(): string[] {
   if (isNew.value && t.sound_asset && !pending.has(t.sound_asset)) p.push('新曲目必须上传音频文件（.mp3 / .ogg）')
   if (isNew.value && t.title_asset && !pending.has(t.title_asset)) p.push('新曲目必须上传标题图（PNG / JPG）')
   if (!t.settings.length) p.push('至少需要一个难度')
-  const seen = new Set<number>()
+  const seen = new Map<number, boolean>()
   for (const s of t.settings) {
     const name = difficultyLabel(s.difficulty)
-    if (seen.has(s.difficulty)) p.push(`难度 ${name} 重复`)
-    seen.add(s.difficulty)
+    const original = initialSettings.get(s._uid)
+    const unchanged = original?.difficulty === s.difficulty
+    if (seen.has(s.difficulty) && !(unchanged && seen.get(s.difficulty))) p.push(`难度 ${name} 重复`)
+    seen.set(s.difficulty, unchanged)
     if (!Number.isInteger(s.stage_level) || s.stage_level < 1 || s.stage_level > 12) p.push(`${name}：星级必须是 1–12 的整数`)
     if (!s.live_icon_asset) p.push(`${name}：封面 live_icon_asset 为必填项，请上传封面或复用其他难度封面`)
     const intKeys = [
@@ -655,7 +661,13 @@ function preflight(): string[] {
     if (!s.notes_setting_asset || (s.live_setting_id === null && !ui?.chartDirty)) p.push(`${name}：请上传谱面 JSON`)
     if (ui?.result && !ui.result.valid && (ui.chartDirty || ui.result.errors.length)) p.push(`${name}：谱面校验未通过`)
     if (ui?.validating) p.push(`${name}：谱面仍在校验中，请稍候`)
-    if (!s.entries.length) p.push(`${name}：请至少启用常规曲或特别曲其中一种模式`)
+    if (s.random_chart) {
+      const stars = s.random_chart.stage_level
+      if (!Number.isInteger(stars) || stars < 1 || stars > 12) p.push(`${name}：随机星级必须是 1–12 的整数`)
+      const error = randomChartError(s, ui?.result)
+      if (s.random_chart.enabled && error) p.push(`${name}：${error}，请关闭随机谱面或更换谱面`)
+    }
+    if (!s.entries.length && !original?.empty) p.push(`${name}：请至少启用常规曲或特别曲其中一种模式`)
   }
   return p
 }
@@ -875,6 +887,7 @@ function scrollToSync() {
               <a @click="activeUid = s._uid">
                 {{ difficultyCode(s.difficulty) }}
                 <span class="has-text-grey is-size-7 ml-1">★{{ s.stage_level }}</span>
+                <span v-if="s.random_chart?.enabled" class="is-size-7 ml-1">R★{{ s.random_chart.stage_level }}</span>
                 <span v-if="s.live_setting_id === null" class="tag is-primary is-light is-small ml-1">新</span>
               </a>
             </li>

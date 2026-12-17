@@ -1,3 +1,4 @@
+import type { RandomChart } from '../randomChart'
 import { ApiError, buildQuery, request } from './client'
 
 /* ------------------------------------------------------------------ */
@@ -42,6 +43,7 @@ export interface SyncNowResponse {
 /* ---- 2. Song list ---- */
 
 export interface SongDifficultySummary {
+  random_chart?: RandomChart
   difficulty: number
   stage_level: number
   attribute_icon_id: number
@@ -79,6 +81,7 @@ export interface SongListQuery {
   member_category?: number
   attribute?: number
   origin?: SongOrigin
+  random_enabled?: 0 | 1
   status?: SongStatusFilter
   page?: number
   page_size?: number
@@ -114,6 +117,7 @@ export interface TrackEntry {
 }
 
 export interface TrackSetting {
+  random_chart?: RandomChart
   live_setting_id: number | null
   live_track_id?: number | null
   difficulty: number
@@ -268,6 +272,7 @@ export interface BeatmapStats {
 }
 
 export interface ValidateBeatmapResponse {
+  random_error?: string | null
   valid: boolean
   errors: string[]
   warnings: string[]
@@ -449,7 +454,6 @@ export const DIFFICULTIES: { value: number; code: string; label: string }[] = [
   { value: 2, code: 'N', label: 'Normal' },
   { value: 3, code: 'H', label: 'Hard' },
   { value: 4, code: 'EX', label: 'Expert' },
-  { value: 5, code: 'TECH', label: 'Tech' },
   { value: 6, code: 'M', label: 'Master' },
 ]
 
