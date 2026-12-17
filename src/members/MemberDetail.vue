@@ -88,10 +88,12 @@ watch(() => props.card.id, async () => {
 <template>
   <div class="line detail-head mb-3">
     <h2 class="panel-title mb-0">{{ l.t('卡片详情') }}</h2>
+    <slot name="action">
     <router-link id="editMember" class="button is-small is-primary is-light"
       :to="{ name: 'member-edit', params: { unitId: card.id } }">
       {{ l.t(hasDraft ? '继续编辑' : '编辑数值') }}
     </router-link>
+    </slot>
     <span class="is-size-7 muted ml-auto">{{ number(position) }} / {{ number(total) }}</span>
     <button class="button is-small" :aria-label="l.t('上一张')" :disabled="position === 1" @click="emit('move', -1)">‹</button>
     <button class="button is-small" :aria-label="l.t('下一张')" :disabled="position === total" @click="emit('move', 1)">›</button>

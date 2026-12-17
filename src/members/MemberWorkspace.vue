@@ -11,7 +11,8 @@ import MemberFilters from './MemberFilters.vue'
 import MemberDetail from './MemberDetail.vue'
 import MemberPicker from './MemberPicker.vue'
 
-const props = defineProps<{ index: MemberIndex }>()
+const props = defineProps<{ index: MemberIndex; eventFocus?: number[]; eventTeam?: string }>()
+const emit = defineEmits<{ pick: [id: number] }>()
 const overrides = shallowRef<OverrideSnapshot>()
 const unavailable = ref(false)
 let requestId = 0
@@ -208,6 +209,13 @@ onDeactivated(() => {
   document.removeEventListener('keydown', keydown)
   widths.forEach(w => w.removeEventListener('change', closeDrawer))
 })
+watch(() => props.eventTeam, team => {
+  if (team) {
+    reset()
+    filters.value = { ...defaultFilters(), team: [team] }
+  }
+}, { immediate: true })
+defineExpose({ preview: (id: number) => { query.value = 'ID:' + id; nextTick(search) } })
 </script>
 
 <template>
@@ -222,7 +230,7 @@ onDeactivated(() => {
         <div class="control"><button class="button is-primary">{{ t('检索') }}</button></div>
       </div>
       <div class="line ml-auto">
-        <router-link to="/members/custom/new" class="button is-small is-primary">＋ {{ l.tr('自定义社员','カスタム部員','Custom member') }}</router-link>
+        <router-link v-if="!eventFocus" to="/members/custom/new" class="button is-small is-primary">＋ {{ l.tr('自定义社员','カスタム部員','Custom member') }}</router-link>
         <div class="select is-small">
           <select id="language" v-model="language" :aria-label="t('语言')">
             <option value="zh-CN">简体中文</option><option value="ja">日本語</option><option value="en">English</option>
@@ -324,7 +332,13 @@ onDeactivated(() => {
       <aside id="detail" class="panel-card" :class="{ open: drawer === 'detail' }" :aria-label="t('卡片详情')" :inert="drawer === 'filters'">
         <MemberDetail v-if="selected" v-model:rank="rank" :index="index" :l="l" :card="selected" :position="position + 1"
           :override="overrides?.document.overrides[selected.id]" :unavailable="unavailable"
-          :total="found.length" @move="move" @album="album" @close="closeDrawer" />
+          :total="found.length" @move="move" @album="album" @close="closeDrawer">
+          <template v-if="eventFocus" #action>
+            <button class="button is-primary is-small" @click="emit('pick', selected!.id)">
+              {{ eventFocus.includes(selected.id) ? '移除焦点卡' : '选为焦点卡' }}
+            </button>
+          </template>
+        </MemberDetail>
         <p v-else class="empty muted">{{ t('请选择一张卡片') }}</p>
       </aside>
     </div>
