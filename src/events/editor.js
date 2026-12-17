@@ -1,4 +1,4 @@
-import { matchesRevision, resolveRewards, sharedEvent } from './configuration.js'
+import { imageChanges, matchesRevision, resolveRewards, restoreEvent, sharedEvent } from './configuration.js'
 
 // The Vue route owns the authenticated session, catalogs and slotted member workspace.
 export function mountEditor(root, snapshot, catalog, activeItems, rewardDownloads, api, cover, showMembers) {
@@ -977,7 +977,7 @@ function summary(){
  ${group(3,'配置奖励 · '+data.rows.length+' 项',reviewRewards())}
  ${group(4,'活动素材','<div class="reviewName"><small>活动名称</small><b>'+esc(data.name.trim()||'待填写')+'</b></div>'+reviewArt())}
  ${group(5,'活动时间 · UTC+8','<div class="reviewMeta moments">'+dates+'</div><div class="box">'+timeNote()+'</div>')}
- ${step===7?'<div class="box"><b>确认提交配置</b><br>保存配置和两张成品图，不会启动排期或发奖。</div>':!problems.some(Boolean)&&!same()?'<small>进入部署确认页时会保存当前配置。</small>':''}</div>`
+ ${step===7?'<div class="box"><b>确认提交配置</b><br>提交活动配置，只上传有变更的成品图。不会启动排期或发奖。</div>':!problems.some(Boolean)&&!same()?'<small>进入部署确认页时会保存当前配置。</small>':''}</div>`
 }
 // Reward policies are independent of an event. Only an explicit application copies their rows.
 const policyTypes=[
@@ -1020,7 +1020,7 @@ const tierCount=(t,g)=>new Set(t.rows.filter(r=>r[0]===g&&+r[1]>0).map(r=>+r[1])
 function referenceLine(t){
  const ref=jpReference(t)
  if(!ref)return ''
- return `<div class="jpRef"><div class="flex between"><a href="${esc(jpUrl(ref))}" target="_blank" rel="noopener noreferrer">萌娘百科 · 日服 ${esc(jpTitle(t.k,ref))} ↗</a><small>${ref.start}</small></div><div class="flex"><span>累计 PT　<b data-tiers="0">${tierCount(t,0)} 档</b></span><span>PT 排名　<b data-tiers="1">${tierCount(t,1)} 档</b></span>${t.v>1?'<small>已在本地编辑</small>':''}</div>${t.rows.some(r=>typeof r[3]==='number'&&r[3]>=8)?'<small>部分支援社员、剧情等奖励仅按名称预览，发放前需绑定对应资源。</small>':''}</div>`
+ return `<div class="jpRef"><div class="flex between"><a href="${esc(jpUrl(ref))}" target="_blank" rel="noopener noreferrer">萌娘百科 · 日服 ${esc(jpTitle(t.k,ref))} ↗</a><small>${ref.start}</small></div><div class="flex"><span>累计 PT　<b data-tiers="0">${tierCount(t,0)} 档</b></span><span>PT 排名　<b data-tiers="1">${tierCount(t,1)} 档</b></span>${t.v>1?'<small>共享模板已更新</small>':''}</div>${t.rows.some(r=>typeof r[3]==='number'&&r[3]>=8)?'<small>部分支援社员、剧情等奖励仅按名称预览，发放前需绑定对应资源。</small>':''}</div>`
 }
 let screenMode='home',returnMode='home',policyBank={},rule=null,ruleTab=0,policyChoice='',policyReview=null,waitingAction=null,branchNote=''
 const estimate=['36000','1000','1000','1000']
@@ -1040,7 +1040,7 @@ async function policySave(){
  template.name=template.name.trim();template.note=template.note.trim()
  template.v=(byPolicy(template.k,template.id)?.v||0)+1
  template.rows.sort((a,b)=>a[0]-b[0]||+a[1]-b[1])
- if(!await commit('/templates',{template},'奖励模板「'+template.name+'」'))return false
+ if(!await commit(()=>api.saveTemplate(head,template),'奖励模板「'+template.name+'」'))return false
  rule=structuredClone(policyBank[template.id])
  branchNote='已保存「'+rule.name+'」v'+rule.v+'。已有活动的奖励保持不变。'
  return true
@@ -1159,7 +1159,7 @@ const hubIcons=['M5 7h14v13H5zM8 4v5m8-5v5M5 11h14M9 15l2 2 4-4','M4 5h16M4 12h1
 function chrome6(){
  const home=screenMode==='home'
  return `<div class="head flex"><span class="logo">${ico(kinds[2][3])}</span><span class="brand">NPPS4</span><span class="sub">/</span>${home?'<b>活动配置</b>':btn('hub-home','活动配置','link crumb')+'<span class="sub">/</span><b>'+policyHeading()+'</b>'}
- <span class="env">●　${esc(destination.repo+' / '+destination.branch)}</span>
+ <span class="env">●　${esc(destination.repo+' / '+destination.branch)} · ${esc(head.slice(0,8))}</span>
  ${screenMode==='deploy'&&!finished&&!editor&&atlas===null&&!batch&&!itemPick&&groupOpen===null&&!policyReview?btn('hub-open',ico(hubIcons[1],15)+' 更改活动模板','editorLink'):''}
  ${canSave()?'<div class="saveResult"><span id="draftResult" role="status">'+esc(draftMessage)+'</span>'+btn('save',ico('M5 3h11l5 5v13H3V3h2M8 3v6h8V3M8 21v-8h8v8',16)+' 保存草稿','saveDraft')+'</div>':''}</div>`
 }
@@ -1416,13 +1416,14 @@ let eventId=newId(),eventBase=null,draftEventId=eventId,draftEventBase=null
 function failure(error){
  return error.status===409?'仓库版本已更新，本次未覆盖。请保存本机草稿或记下模板修改，刷新后重新核对。':error.message||'仓库操作失败'
 }
-async function commit(path,changes,label){
+async function commit(send,label){
+ if(!snapshot.write_configured){msg='服务端未配置静态仓库写入凭据，修改尚未提交。';return false}
  if(root.inert||!window.confirm('将'+label+'写入 '+targetLabel+'？仓库内容可能公开，不会启动游戏排期。'))return false
  root.inert=true
  root.setAttribute('aria-busy','true')
  try{
-  const result=await api.save(path,head,changes)
-  if(!result.base_commit_sha||!result.document||result.target.repo!==destination.repo||result.target.branch!==destination.branch)
+  const result=await send()
+  if(!result.base_commit_sha||!result.document?.events||!result.document.templates||result.target.repo!==destination.repo||result.target.branch!==destination.branch||result.target.path!==destination.path)
    throw Error('无法确认提交结果，请刷新后核实仓库记录')
   head=result.base_commit_sha
   shared=result.document
@@ -1436,9 +1437,13 @@ async function submitEvent(){
  if(!matchesRevision(shared.events[eventId],eventBase)){
   msg='此草稿对应的活动已被更新，请重新打开仓库版本后核对。';return
  }
- const images=specs.map((_,i)=>current(i).output.toDataURL('image/png').split(',')[1])
- if(await commit('',{id:eventId,event,images},'活动「'+event.name+'」和两张成品图')){
+ const artwork=specs.map((_,i)=>current(i))
+ const images=imageChanges(artwork,eventBase)
+ const changed=specs.filter((_,i)=>images[i]!==null).map(s=>s.title)
+ const label='活动「'+event.name+'」配置'+(changed.length?'及'+changed.join('、'):'（沿用仓库图片）')
+ if(await commit(()=>api.saveEvent(head,eventId,eventBase,event,images),label)){
   eventBase=shared.events[eventId].revision
+  for(const item of artwork)item.savedRevision=eventBase
   save();finished=true
  }
 }
@@ -1462,10 +1467,10 @@ async function reopen(id){
    const src=await createImageBitmap(file)
    const output=canv(specs[i].w,specs[i].h)
    copyImage(output,src)
-   return {i,file,src,output,mode:'fixed',name:specs[i].title+'.png'}
+   return {i,file,src,output,mode:'fixed',savedRevision:event.revision,name:specs[i].title+'.png'}
   }))
   eventId=id;eventBase=event.revision
-  data={...defaults(event.k),...structuredClone(event),art:loaded.map(item=>{
+  data={...defaults(event.k),...restoreEvent(event),art:loaded.map(item=>{
    const key=newId();artCache.set(key,item);return key
   })}
   screenMode='deploy';finished=false;step=6;cardsOpen=false;policyChoice='';pending=null
@@ -1538,7 +1543,7 @@ function save(){
   if(!item)continue
   // Store original uploads for later re-cropping. Demo art is already target-sized.
   const src=item.file||item.src
-  record.art.push({id,i,name:item.name,mode:item.mode,frame:item.frame,fullCanvas:item.output.width===specs[i].w&&item.output.height===specs[i].h,file:src instanceof Blob?src:src.toDataURL('image/png')})
+  record.art.push({id,i,savedRevision:item.savedRevision,name:item.name,mode:item.mode,frame:item.frame,fullCanvas:item.output.width===specs[i].w&&item.output.height===specs[i].h,file:src instanceof Blob?src:src.toDataURL('image/png')})
  }
  draftMessage='正在保存…'
  writeDraft=writeDraft.then(()=>draftTransaction(record)).then(()=>{
@@ -1614,7 +1619,7 @@ function readCSV(buf){
  }
  if(quoted)fail('第 '+(index+1)+' 行引号未闭合')
  result.push([index+1,[...items,cell.trim()]])
- if(result.length>101)fail('原型最多导入 100 行奖励')
+ if(result.length>101)fail('每次最多导入 100 行奖励')
  }
  return result
 }
@@ -1680,7 +1685,7 @@ async function readExcel(buf){
  items[ref.charCodeAt(0)-65]=cell
  }
  if(items.some(Boolean))result.push([line,items])
- if(result.length>101)fail('原型最多导入 100 行奖励')
+ if(result.length>101)fail('每次最多导入 100 行奖励')
  }
  return result
 }

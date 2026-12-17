@@ -15,6 +15,7 @@ interface Snapshot {
   document: { templates: Record<string, unknown>; events: Record<string, unknown> }
 }
 export interface EventCatalog extends Snapshot {
+  write_configured: boolean
   tracks: Track[]
   jpRewards: Record<string, unknown>
   prizes: string[]
@@ -25,8 +26,16 @@ export const loadEvents = () => request<EventCatalog>(endpoint)
 export const images = (id: string, sha: string) =>
   request<{ images: string[] }>(endpoint + '/' + id + '/images?base_commit_sha=' + encodeURIComponent(sha))
 
-export function save(path: '' | '/templates', sha: string, changes: object) {
-  return request<Snapshot>(endpoint + path, { method: 'PUT', body: { ...changes, base_commit_sha: sha } })
+export function saveTemplate(sha: string, template: object) {
+  return request<Snapshot>(endpoint + '/templates', {
+    method: 'PUT', body: { template, base_commit_sha: sha },
+  })
+}
+
+export function saveEvent(sha: string, id: string, revision: number | null, event: object, images: (string | null)[]) {
+  return request<Snapshot>(endpoint, {
+    method: 'PUT', body: { id, event, images, expected_revision: revision, base_commit_sha: sha },
+  })
 }
 
 export async function loadItems() {
