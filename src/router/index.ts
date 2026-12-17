@@ -7,6 +7,7 @@ const router = createRouter({
     { path: '/', redirect: '/monitor' },
     { path: '/login', name: 'login', component: () => import('../views/LoginView.vue') },
     { path: '/monitor', name: 'monitor', component: () => import('../views/MonitorView.vue'), meta: { requiresAuth: true } },
+    { path: '/events', name: 'events', component: () => import('../views/EventsView.vue'), meta: { requiresAuth: true } },
     { path: '/songs', name: 'songs', component: () => import('../views/SongsListView.vue'), meta: { requiresAuth: true } },
     { path: '/songs/new', name: 'song-new', component: () => import('../views/SongEditorView.vue'), meta: { requiresAuth: true } },
     { path: '/songs/:trackId(\\d+)', name: 'song-edit', component: () => import('../views/SongEditorView.vue'), meta: { requiresAuth: true } },

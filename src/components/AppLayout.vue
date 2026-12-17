@@ -48,7 +48,7 @@ const onMembers = computed(() => route.path.startsWith('/members'))
           :style="onMembers ? 'color: var(--smile)' : ''"
           >社员管理</router-link
         >
-        <span class="navbar-item"><span class="tag is-light">活动编辑器 · 敬请期待</span></span>
+        <router-link to="/events" class="navbar-item" active-class="has-text-weight-bold">活动配置</router-link>
       </div>
       <div class="navbar-end is-flex-wrap-wrap" style="gap: 0.5rem; align-items: center; padding-right: 0.75rem">
         <slot name="actions" />

@@ -26,7 +26,7 @@ function friendly(status: number, detail: string, retryAfter: number | null, pat
   // Song / item / assets endpoints use 503 for "GitHub write access not configured" or unavailable local data.
   if (
     status === 503 &&
-    ['/api/v1/songs', '/api/v1/items', '/api/v1/assets', '/api/v1/members'].some(prefix => path.startsWith(prefix))
+    ['/api/v1/songs', '/api/v1/items', '/api/v1/assets', '/api/v1/members', '/api/v1/events'].some(prefix => path.startsWith(prefix))
   ) {
     return detail || '服务暂不可用（GitHub 写入或本地数据可能尚未配置）'
   }
