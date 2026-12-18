@@ -2,6 +2,9 @@
 export function sharedEvent(data) {
   const { k, team, name, focus, multi, noFocus, additional, songs, song_pool_mode, times, rows } = data
   const event = { k, team, name: name.trim(), focus, multi, noFocus, additional, songs, song_pool_mode, times, rows }
+  if (data.prize_bindings) event.prize_bindings = data.prize_bindings
+  if (data.rules) event.rules = data.rules
+  if (data.preview_minutes) event.preview_minutes = data.preview_minutes
   if (data.policy?.id) {
     const { id, v, variant, name: label, groups } = data.policy
     const edited = groups.filter(g => !data.files[g]?.fromPolicy || data.files[g].edited)

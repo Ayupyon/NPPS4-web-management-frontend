@@ -1,3 +1,4 @@
+import { actions, differences, phase } from './publication.js'
 import { imageChanges, matchesRevision, resolveRewards, restoreEvent, sharedEvent } from './configuration.js'
 
 // The Vue route owns the authenticated session, catalogs and slotted member workspace.
@@ -530,7 +531,7 @@ function derive(){
  data.times[3]=Number.isFinite(ms)?new Date(ms).toISOString().slice(0,16):''
 }
 function dates(){
- return `<div class="times">${times().map(i=>`<label>${labels[i]}${auto(i)?' · 自动推算':''}<input data-field="t${i}" type="datetime-local" ${auto(i)?'readonly class="auto" step="1"':''} value="${esc(data.times[i])}"></label>`).join('')}</div><div class="box" id="date-note">${timeNote()}</div>`
+ return `<div class="flex">${data.k<5?btn('edit-rules','玩法规则'):'暂不支持发布'}${btn('preview-time','提前预告 '+(data.preview_minutes||0)+' 分钟')}</div><div class="times">${times().map(i=>`<label>${labels[i]}${auto(i)?' · 自动推算':''}<input data-field="t${i}" type="datetime-local" ${auto(i)?'readonly class="auto" step="1"':''} value="${esc(data.times[i])}"></label>`).join('')}</div><div class="box" id="date-note">${timeNote()}</div>`
 }
 function timeNote(){
  const issue=timeIssue()
@@ -1427,6 +1428,8 @@ async function commit(send,label){
    throw Error('无法确认提交结果，请刷新后核实仓库记录')
   head=result.base_commit_sha
   shared=result.document
+  deployment=null
+  void refreshDeployment()
   policyBank=shared.templates
   return true
  }catch(error){msg=failure(error);return false}
@@ -1447,16 +1450,111 @@ async function submitEvent(){
   save();finished=true
  }
 }
+const releaseLabels={preview:'发布预览',publish:'发布',withdraw:'撤回',terminate:'紧急终止',archive:'归档',delete:'删除'}
+let deployment=null,filter='',releaseMessage=''
+queueMicrotask(refreshDeployment)
+async function refreshDeployment(){
+ try{
+  if(!api.deployment)return
+  deployment=await api.deployment()
+  releaseMessage=deployment.base_commit_sha===head?'':'仓库有更新，请先刷新页面。'
+ }catch(error){releaseMessage=failure(error)}
+ render()
+}
+function releaseControls(id,event){
+ if(!deployment||deployment.base_commit_sha!==head)return ''
+ const entry=deployment.entries[id],active=deployment.installed[id],now=Date.now()/1000
+ const status=phase(entry,now)
+ const pending=entry&&entry.saved_revision!==event.revision?' · 有未发布修改':''
+ const effective=active?.state==='published'?'v'+active.revision:'无'
+ const buttons=actions(event,entry,now).map(action=>btn('release-'+action+'-'+id,action==='publish'&&entry?'更新发布':releaseLabels[action],'link')).join('')
+ return '<div class="flex"><small>'+status+' · ID '+(entry?.event_id??'待分配')+' · 保存 v'+event.revision+' · 发布 '+(entry?'v'+entry.revision:'无')+' · 生效 '+effective+pending+'</small>'+buttons+'</div>'
+}
+async function releaseAction(action,id){
+ const event=shared.events[id]
+ root.inert=true
+ try{
+  let text=releaseLabels[action]+'「'+event.name+'」'
+  if(action==='preview'||action==='publish'){
+   const result=await api.eventAction(id,'preview',head)
+   const changes=differences(result.previous,result.entry)
+   text+='\nID '+result.entry.event_id+' · '+kinds[event.k][1]+' · v'+result.entry.revision+
+    '\n北京时间 '+event.times.join(' → ')+'\n曲目 '+event.songs.length+' · 奖励 '+event.rows.length+
+    '\n变更字段 '+changes.join('、')+'\n配置、素材及排期校验通过'
+   if(action==='preview'){
+    const dialog=document.createElement('dialog')
+    dialog.innerHTML='<form method="dialog"><button>关闭预览</button></form><pre></pre>'
+    dialog.querySelector('pre').textContent=text+'\n'+JSON.stringify({原发布:result.previous,配置:event,编译结果:result.runtime,规则:result.rules},null,2)
+    dialog.addEventListener('close',()=>dialog.remove())
+    root.append(dialog);dialog.showModal();return
+   }
+  }
+  if(action==='terminate')text+='\n停止新对局，保留已有成绩并进入结算。'
+  if(!window.confirm(text+'\n确认继续？'))return
+  const result=await api.eventAction(id,action,head)
+  head=result.base_commit_sha
+  if(action==='delete')delete shared.events[id]
+  await refreshDeployment()
+  releaseMessage=releaseLabels[action]+'已提交 · '+head.slice(0,8)+'，请刷新部署状态确认生效。'
+ }catch(error){releaseMessage=failure(error)}
+ finally{root.inert=false;render()}
+}
+async function editRules(){
+ const preset=data.preset||await api.preset(kinds[data.k][0])
+ const labels=['消耗倍率、收集数量和积分','匹配等待、初始分及倍率','安可、应援和连曲','房间等待、机器人和任务','各轮曲池、体力和通关奖励']
+ const dialog=document.createElement('dialog')
+ dialog.innerHTML='<form method="dialog"><h3>'+labels[data.k]+'</h3><div class="fields"></div><details><summary>高级设置 · JSON</summary><textarea rows="15" style="width:100%;min-width:min(64vw,600px)"></textarea></details><p role="alert"></p><button value="cancel">取消</button><button type="button">恢复预设</button><button value="save">保存规则</button></form>'
+ const mappings=[]
+ for(const prize of new Set(data.rows.map(row=>row[3]).filter(Number.isInteger))){
+  const label=document.createElement('label'),input=document.createElement('input')
+  label.textContent=prizes[prize]+' · 实际奖励 '
+  input.value=data.prize_bindings?.[prize]||''
+  input.placeholder='u社员ID / general:ID / recovery:ID'
+  label.append(input);dialog.querySelector('textarea').parentElement.before(label)
+  mappings.push([prize,input])
+ }
+ const area=dialog.querySelector('textarea'),fields=dialog.querySelector('.fields')
+ function fill(rules){
+  area.value=JSON.stringify(rules,null,2)
+  fields.replaceChildren()
+  for(const [key,value] of Object.entries(rules)){
+   if(!['number','boolean'].includes(typeof value))continue
+   const label=document.createElement('label'),input=document.createElement('input')
+   label.textContent=key+' '
+   input.type=typeof value==='boolean'?'checkbox':'number'
+   input.value=String(value);input.checked=!!value
+   input.onchange=()=>{try{const next=JSON.parse(area.value);next[key]=input.type==='checkbox'?input.checked:input.valueAsNumber;area.value=JSON.stringify(next,null,2)}catch{dialog.querySelector('p').textContent='请先修正 JSON'}}
+   label.append(input);fields.append(label)
+  }
+ }
+ fill({...preset.rules,...data.rules})
+ dialog.querySelector('[type=button]').onclick=()=>fill(preset.rules)
+ dialog.querySelector('form').onsubmit=e=>{
+  if(e.submitter.value!=='save')return
+  try{
+   const rules=JSON.parse(area.value)
+   if(!rules||Array.isArray(rules)||typeof rules!=='object')throw Error()
+   data.prize_bindings=Object.fromEntries(mappings.filter(([,input])=>input.value.trim()).map(([key,input])=>[key,input.value.trim()]))
+   data.rules=Object.fromEntries(Object.entries(rules).filter(([key,value])=>JSON.stringify(value)!==JSON.stringify(preset.rules[key])))
+  }catch{e.preventDefault();dialog.querySelector('p').textContent='规则必须是有效的 JSON 对象'}
+ }
+ dialog.onclose=()=>{dialog.remove();store();render()}
+ root.append(dialog);dialog.showModal()
+}
+
 function savedEvents(){
  let html='<div class="hubbar"><h3>仓库活动</h3><small>'+esc(targetLabel)+'</small></div>'
+ html+=btn('refresh-deployment','刷新部署状态','link')+btn('filter-events','筛选名称或状态','link')+'<p aria-live="polite">'+esc(releaseMessage)+' '+esc(({checking:'部署检查中',failed:'部署失败',rolled_back:'已回滚',active:'运行正常'})[deployment?.status?.state]||'')+' · '+esc(({queued:'等待构建',in_progress:'构建中',completed:deployment?.workflow?.conclusion==='success'?'构建完成':'构建失败',unavailable:'无法读取构建记录'})[deployment?.workflow?.status]||'')+'</p>'
  html+='<div class="scenarioQuick">'
  for(const [id,event] of Object.entries(shared.events)){
-  html+=btn('open-event-'+id,esc(event.name+' · '+format(event.times[0])),'shortcut')
+  if(filter&&!(event.name+kinds[event.k][1]+phase(deployment?.entries[id],Date.now()/1000)).includes(filter))continue
+  html+='<div class="box">'
+  html+=btn('open-event-'+id,esc(event.name+' · '+format(event.times[0])),'shortcut')+btn('clone-event-'+id,'复制','link')+releaseControls(id,event)+'</div>'
  }
  if(!Object.keys(shared.events).length)html+='<small>尚无已提交的活动</small>'
  return html+'</div>'+branchNotice()
 }
-async function reopen(id){
+async function reopen(id,clone=false){
  if(!same()&&!finished&&JSON.stringify(data)!==JSON.stringify(defaults(0))&&!window.confirm('打开仓库配置将替换当前未保存的内容，继续吗？'))return
  root.inert=true;msg=''
  try{
@@ -1473,6 +1571,7 @@ async function reopen(id){
   data={...defaults(event.k),...restoreEvent(event),art:loaded.map(item=>{
    const key=newId();artCache.set(key,item);return key
   })}
+  if(clone){eventId=newId();eventBase=null;data.name+=' 副本'}
   screenMode='deploy';finished=false;step=6;cardsOpen=false;policyChoice='';pending=null
   music=initMusic();syncArt();sweep()
  }catch(error){msg=failure(error)}
@@ -1582,6 +1681,7 @@ async function recoverLocalDraft(){
 
 function choose(k){
  policyChoice='';data.songs=[];delete data.tokenCandidates;delete data.noFocus
+ delete data.rules;delete data.preset
  if(k===1)data.song_pool_mode='phased'
  else delete data.song_pool_mode
  data.k=k;music=initMusic();data.rows=data.rows.filter(r=>available().includes(r[0]));for(const g of Object.keys(data.files))if(!available().includes(+g))delete data.files[g]
@@ -1741,6 +1841,12 @@ root.addEventListener('change',async e=>{
 root.addEventListener('click',async e=>{
  const act=e.target.closest('button')?.dataset.act
  if(!act||reading!==null||root.inert)return
+ if(act==='refresh-deployment')return refreshDeployment()
+ if(act==='filter-events'){filter=window.prompt('活动名称、玩法或状态，留空显示全部',filter)??filter;render();return}
+ if(act.startsWith('release-')){const [,action,id]=act.split('-');return releaseAction(action,id)}
+ if(act==='edit-rules'){try{await editRules()}catch(error){msg=failure(error);render()}return}
+ if(act==='preview-time'){const n=window.prompt('提前预告分钟数',String(data.preview_minutes||0));if(n!==null&&/^\d+$/.test(n)&&+n<=525600){data.preview_minutes=+n;store();render()}return}
+ if(act.startsWith('clone-event-'))return reopen(act.slice(12),true)
  if(act.startsWith('open-event-'))return reopen(act.slice(11))
  if(act==='close-dialog'){e.target.closest('dialog')?.close();return}
  if(act==='page-reset'){requestReset();return}

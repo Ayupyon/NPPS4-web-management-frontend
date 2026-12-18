@@ -54,3 +54,12 @@ export async function loadItems() {
   }
   return (await Promise.all([read('general'), read('recovery')])).flat()
 }
+
+export function eventAction(id: string, action: string, sha: string) {
+  return request<{ base_commit_sha: string }>(endpoint + '/' + id + '/' + action, {
+    method: 'POST', body: { base_commit_sha: sha },
+  })
+}
+
+export const deployment = () => request(endpoint + '/deployment')
+export const preset = (kind: string) => request(endpoint + '/presets/' + kind)
