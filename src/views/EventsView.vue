@@ -2,14 +2,16 @@
 import { nextTick, onMounted, ref, shallowRef } from 'vue'
 import AppLayout from '../components/AppLayout.vue'
 import MemberWorkspace from '../members/MemberWorkspace.vue'
-import { buildIndex, type MemberIndex } from '../members/search'
-import type { Catalog, Language } from '../members/catalog'
+import { loadIndex, type MemberIndex } from '../members/search'
+import { ensureCards } from '../members/loaders'
+import type { Card, Language } from '../members/catalog'
+import taxonomy from '../members/taxonomy.json'
 import '../members/members.css'
-import catalogUrl from '../members/catalog-59.4.json?url'
 import * as api from '../api/events'
+import { cardPreview, previewUrl } from '../api/catalog'
 import { ApiError } from '../api/client'
 import { previewAssetUrl } from '../api/songs'
-import { mountEditor } from '../events/editor'
+import { mountEditor, type EventMemberCard, type EventMemberService } from '../events/editor'
 import styles from '../events/editor.css?inline'
 
 const host = ref<HTMLElement>()
@@ -18,28 +20,88 @@ const directory = ref<InstanceType<typeof MemberWorkspace>>()
 const language = ref<Language>('zh-CN')
 const focus = ref<number[] | null>(null)
 const team = ref<string>()
+const eventRarity = ref<string>()
+const slotLabel = ref<string>()
 const error = ref('')
 const ready = ref(false)
 const readOnly = ref(false)
 const files = import.meta.glob<string>('../events/imports/*', { eager: true, query: '?url', import: 'default' })
 const downloads = Object.fromEntries(Object.entries(files).map(([path, url]) => [path.split('/').pop()!, url]))
 let pick: (id: number) => void
+let indexPromise: Promise<MemberIndex> | undefined
 
-function showMembers(ids: number[] | null, group?: string, preview?: number) {
+function ensureMemberIndex(): Promise<MemberIndex> {
+  if (index.value) return Promise.resolve(index.value)
+  if (!indexPromise) {
+    indexPromise = loadIndex().then(loaded => {
+      index.value = loaded
+      return loaded
+    }).catch(err => {
+      indexPromise = undefined
+      throw err
+    })
+  }
+  return indexPromise
+}
+
+function toEventCard(idx: MemberIndex, card: Card): EventMemberCard {
+  const zh = idx.texts[0]
+  return {
+    id: card.id,
+    no: card.no,
+    who: card.who,
+    zhName: zh.name(card),
+    zhTitle: zh.title(card),
+    rarity: card.rarity,
+    color: card.color,
+    team: card.team,
+    name: card.name,
+    title: card.title,
+    sub: card.sub,
+    kind: card.kind,
+    avatar: cardPreview(card, card.id >= 1000001 ? 'main_rendered' : 'avatar_normal', 'thumb') ?? '',
+  }
+}
+
+const memberService: EventMemberService = {
+  peopleCount: Object.keys(taxonomy.people).length,
+  async ensureCards(ids: number[]) {
+    const clean = [...new Set(ids)].filter(id => Number.isInteger(id) && id > 0)
+    if (!clean.length) return []
+    const idx = await ensureMemberIndex()
+    await ensureCards(idx, clean)
+    return clean.map(id => idx.byId.get(id)).filter((c): c is Card => !!c).map(c => toEventCard(idx, c))
+  },
+  getCard(id: number) {
+    const idx = index.value
+    const card = idx?.byId.get(id)
+    return idx && card ? toEventCard(idx, card) : undefined
+  },
+  previewUrl,
+}
+
+async function showMembers(ids: number[] | null, group?: string, preview?: number, rarity?: string, label?: string) {
+  if (!ids) {
+    focus.value = null
+    team.value = undefined
+    eventRarity.value = undefined
+    slotLabel.value = undefined
+    return
+  }
+  await ensureMemberIndex()
   focus.value = ids
   team.value = group
+  eventRarity.value = rarity
+  slotLabel.value = label
   if (preview) nextTick(() => directory.value?.preview(preview))
 }
 
 async function load() {
   error.value = ''
   try {
-    const [snapshot, items, response] = await Promise.all([api.loadEvents(), api.loadItems(), fetch(catalogUrl)])
-    if (!response.ok) throw Error('无法读取社员图鉴')
-    const catalog: Catalog = await response.json()
+    const snapshot = await api.loadEvents()
     if (!host.value) return
     readOnly.value = !snapshot.write_configured
-    index.value = buildIndex(catalog)
     // Keep the standalone editor's styles isolated. The slotted member picker uses the app theme.
     const shadow = host.value.shadowRoot ?? host.value.attachShadow({ mode: 'open' })
     const style = document.createElement('style')
@@ -47,7 +109,7 @@ async function load() {
     const root = document.createElement('div')
     root.id = 'npps-events'
     shadow.replaceChildren(style, root)
-    pick = mountEditor(root, snapshot, catalog, items, downloads, api, previewAssetUrl, showMembers)
+    pick = mountEditor(root, snapshot, memberService, downloads, api, previewAssetUrl, showMembers)
     ready.value = true
   } catch (e) {
     if (e instanceof ApiError && e.status === 404 && e.detail === 'Not Found') {
@@ -74,7 +136,8 @@ onMounted(load)
     <section ref="host" aria-label="活动配置">
       <KeepAlive>
         <MemberWorkspace v-if="index && focus" ref="directory" v-model:language="language"
-          :index="index" :event-focus="focus" :event-team="team" @pick="pick" />
+          :index="index" :event-focus="focus" :event-team="team" :event-rarity="eventRarity"
+          :event-slot-label="slotLabel" @pick="pick" />
       </KeepAlive>
     </section>
   </AppLayout>

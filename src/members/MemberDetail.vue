@@ -1,65 +1,89 @@
 <script setup lang="ts">
-import { computed, nextTick, onActivated, ref, watch } from 'vue'
-import type { MemberOverride } from '../api/members'
-import { draftKey, previewEdits } from './editor'
-import { artHost, cardLevelCap, kinds, number, statsAt, type Card } from './catalog'
-import { buildGrowth, cellEdits, defaultGrowth, restoreGrowth } from './growth'
-import { createLibrary } from './skillTemplates'
+import { computed, nextTick, onActivated, ref, shallowRef, watch } from 'vue'
+import { cardPreview, previewUrl, type UnitDetail } from '../api/catalog'
+import { customDraft } from './customDrafts'
+import { draftKey } from './editor'
+import { kinds, number, type Card } from './catalog'
+import { loadDetail } from './loaders'
 import type { MemberIndex } from './search'
 import type { MemberText } from './text'
 import MemberStats from './MemberStats.vue'
 import MemberAvatar from './MemberAvatar.vue'
 
-const props = defineProps<{
-  card: Card; index: MemberIndex; position: number; total: number; l: MemberText
-  override?: MemberOverride; unavailable?: boolean
-}>()
+const props = defineProps<{ card: Card; index: MemberIndex; position: number; total: number; l: MemberText }>()
 const emit = defineEmits<{ move: [step: number]; close: []; album: [id: number] }>()
 const rank = defineModel<number>('rank', { required: true })
 const scroll = ref<HTMLElement>()
 const failed = ref(false)
 const artId = computed(() => props.card.art[rank.value])
-const src = computed(() => artHost + 'card/v4/' + artId.value + '.png')
+const custom = computed(() => props.card.id >= 1000001)
+const role = computed(() => custom.value ? (rank.value ? 'awakened_rendered' : 'main_rendered') : rank.value ? 'rank_max' : 'normal')
+const src = computed(() => cardPreview(props.card, role.value, 'medium'))
+const full = computed(() => cardPreview(props.card, role.value, 'full') ?? '')
 const two = computed(() => props.card.art[0] !== props.card.art[1])
 const data = props.index.data
-const library = createLibrary(data)
 const original = ref(false)
 const curve = ref(1)
-watch(() => [props.card.id, props.override], () => {
-  original.value = false
-  curve.value = props.override?.growth?.curve ?? 1
-}, { immediate: true })
-const configured = computed(() => {
-  if (!props.override) return
+
+// Tables, pair links and the installed baseline load only for the selected card.
+const detail = shallowRef<UnitDetail>()
+const detailError = ref(false)
+async function fetchDetail() {
+  const id = props.card.id
+  detail.value = undefined
+  detailError.value = false
   try {
-    const card = props.card
-    const record = library.decode(card, JSON.stringify(props.override))
-    const model = library.resolve(card, record.sid)
-    const preview = previewEdits(model.card, model.data, record.changes)
-    const cap = cardLevelCap(card, data)
-    const growth = restoreGrowth(record.growth, defaultGrowth(card.stats.map(row => row[0]), cap))
-    const base = Array.from({ length: cap }, (_, i) => statsAt(preview.card, data, i + 1, curve.value)!)
-    const rows = buildGrowth(base, growth.levels, cellEdits(growth))[growth.mode]
-    return { ...preview, rows }
-  } catch { return undefined }
-})
-const display = computed(() => !original.value && configured.value || { card: props.card, data, rows: undefined })
+    const loaded = await loadDetail(props.index, id)
+    if (id === props.card.id) detail.value = loaded
+  } catch {
+    if (id === props.card.id) detailError.value = true
+  }
+}
+watch(() => props.card.id, () => {
+  original.value = false
+  void fetchDetail()
+}, { immediate: true })
+watch(detail, loaded => { curve.value = original.value ? 1 : (loaded?.unit_level_limit_id ?? 1) })
+watch(original, showOriginal => { curve.value = showOriginal ? 1 : (detail.value?.unit_level_limit_id ?? 1) })
+
+const override = computed(() => detail.value?.override as { changes?: object; growth?: object; skillTemplate?: object } | undefined)
+const configured = computed(() => !!detail.value?.original && !!override.value
+  && (Object.keys(override.value.changes ?? {}).length > 0 || !!override.value.growth || !!override.value.skillTemplate))
+const display = computed(() => !original.value || !detail.value?.original
+  ? { card: props.card, data }
+  : { card: detail.value.original.card, data })
 const pairDialog = ref<HTMLDialogElement>()
 const pairRank = ref(0)
 const pairError = ref(false)
 const pairReady = ref(false)
 const views = computed(() => props.index.pairs.get(props.card.id))
 const pair = computed(() => views.value?.[pairRank.value] || views.value?.[0])
-const partner = computed(() => pair.value?.ids.map(id => props.index.byId.get(id)!).find(c => c.id !== props.card.id))
-const pairCards = computed(() => pair.value?.ids.map(id => props.index.byId.get(id)!) || [])
+const pairCards = computed(() => (pair.value?.ids ?? []).map(id => props.index.byId.get(id)).filter((c): c is Card => !!c))
+const partner = computed(() => pairCards.value.find(c => c.id !== props.card.id))
 const pairLabel = computed(() => pairCards.value.map(c => 'No.' + c.no + ' ' + props.l.name(c)).join(' × '))
+const pairSource = computed(() => {
+  const urls = (props.card.previews?.pairs ?? detail.value?.previews.pairs) as string[] | undefined
+  const url = urls?.[views.value && views.value.length > 1 ? pairRank.value : 0] ?? urls?.[0]
+  return url ? previewUrl(url, 'full') : ''
+})
 const zoom = ref<HTMLDialogElement>()
 const preview = ref({ url: '', alt: '' })
 const hasDraft = ref(false)
-function refreshDraft() {
+async function refreshDraft() {
+  const id = props.card.id
+  if (custom.value) {
+    try {
+      const record = typeof indexedDB === 'undefined' ? undefined : await customDraft(id)
+      if (id === props.card.id) hasDraft.value = !!record?.member
+    } catch {
+      if (id === props.card.id) hasDraft.value = false
+    }
+    return
+  }
   try {
-    const record = library.decode(props.card, localStorage.getItem(draftKey(props.card.id)))
-    hasDraft.value = record.sid !== (props.card.sid ?? 0) || !!record.growth || Object.keys(record.changes).length > 0
+    const raw = localStorage.getItem(draftKey(id))
+    const record = raw ? JSON.parse(raw) : undefined
+    hasDraft.value = !!record && (!!record.skillTemplate || !!record.growth || Object.keys(record.changes ?? {}).length > 0)
   } catch { hasDraft.value = false }
 }
 onActivated(refreshDraft)
@@ -90,8 +114,8 @@ watch(() => props.card.id, async () => {
     <h2 class="panel-title mb-0">{{ l.t('卡片详情') }}</h2>
     <slot name="action">
     <router-link id="editMember" class="button is-small is-primary is-light"
-      :to="{ name: 'member-edit', params: { unitId: card.id } }">
-      {{ l.t(hasDraft ? '继续编辑' : '编辑数值') }}
+      :to="custom ? { name: 'custom-edit', params: { customId: card.id } } : { name: 'member-edit', params: { unitId: card.id } }">
+      {{ hasDraft ? l.t('继续编辑') : custom ? l.tr('编辑社员', '部員を編集', 'Edit member') : l.t('编辑数值') }}
     </router-link>
     </slot>
     <span class="is-size-7 muted ml-auto">{{ number(position) }} / {{ number(total) }}</span>
@@ -106,8 +130,8 @@ watch(() => props.card.id, async () => {
         <p>{{ l.t('卡面未能加载') }}</p>
         <button class="button is-small" @click="failed = false">{{ l.t('重新加载') }}</button>
       </div>
-      <button v-else class="art" :aria-label="l.t('放大卡面')" @click="enlarge(src, l.name(card))">
-        <img :key="src" :src="src" :alt="l.name(card) + ' No.' + card.no" referrerpolicy="no-referrer" @error="failed = true" />
+      <button v-else class="art" :aria-label="l.t('放大卡面')" @click="enlarge(full, l.name(card))">
+        <img :key="src" :src="src" :alt="l.name(card) + ' No.' + card.no" @error="failed = true" />
         <span aria-hidden="true">⛶</span>
       </button>
       <button v-if="partner" id="viewPair" class="button is-small is-fullwidth mt-2" @click="openPair">
@@ -130,7 +154,7 @@ watch(() => props.card.id, async () => {
       <p :title="l.hint(data.zh.added.titles.includes(card.id), card.title)">{{ l.title(card) || l.t(card.usage) }}</p>
       <div class="tags mt-2 mb-2">
         <span class="tag is-warning is-light">{{ card.rarity }}</span><span class="tag attr" :class="card.color">{{ card.color }}</span>
-        <span class="tag">{{ l.t(kinds[card.kind]) }}</span><span class="tag">{{ l.t(card.team) }}</span>
+        <span class="tag">{{ l.t(kinds[card.kind]) }}</span><span class="tag">{{ l.t(card.team || '其他') }}</span>
       </div>
       <div class="line">
         {{ l.t('小队') }} <b>{{ l.t(card.sub || '无小队标签') }}</b>
@@ -142,16 +166,19 @@ watch(() => props.card.id, async () => {
         <button id="showOriginal" class="button is-small" :class="{'is-active': original}" @click="original = true">
           {{l.tr('原版数据','元のデータ','Original')}}</button>
       </div>
-      <p v-else-if="unavailable || override" class="muted mt-2">{{l.tr('覆盖配置不可用，当前显示原版。','元のデータを表示しています。','Overrides unavailable. Showing original values.')}}</p>
-      <MemberStats v-model:curve="curve" :card="display.card" :data="display.data" :rows="display.rows" :l="l" />
-      <section>
+      <p v-else-if="detailError" class="muted mt-2" role="alert">
+        {{ l.t('卡片详情未能加载') }} <button class="button is-small" @click="fetchDetail">{{ l.t('重新加载') }}</button>
+      </p>
+      <progress v-else-if="!detail" class="progress is-primary is-small mt-3" :aria-label="l.t('正在加载')" />
+      <MemberStats v-if="detail" v-model:curve="curve" :card="display.card" :data="display.data" :l="l" />
+      <section v-if="detail">
         <div class="line"><h3>{{ l.t('主唱技能') }}</h3><span v-if="card.lid" class="ml-auto muted">ID {{ card.lid }}</span></div>
         <b>{{ l.leaderName(card) }}</b>
           <p id="leaderEffect">{{ l.leader(display.card).replace(/＋/g, '\n＋') }}</p>
       </section>
       <section>
         <h3>{{ l.t('社员资料') }}</h3>
-        <p>{{ l.t(card.team) }} · {{ l.t(card.year || '无年级') }}</p>
+        <p>{{ l.t(card.team || '其他') }} · {{ l.t(card.year || '无年级') }}</p>
         <p>{{ l.t('原始小队') }}　{{ card.originalSub || l.t('无') }}</p>
         <p v-if="card.subReason">{{ card.subTeam && card.subTeam !== card.team ? l.t(card.subTeam) + ' · ' : '' }}{{ l.t(card.subReason) }}</p>
         <p>{{ l.bio(card.who) }}</p>
@@ -163,7 +190,7 @@ watch(() => props.card.id, async () => {
         <h3>{{ l.t('所属套卡') }}</h3>
         <p v-if="!card.album.length">{{ l.t('未收录套卡') }}</p>
         <button v-for="id in card.album" :key="id" class="album-link" :data-album="id"
-          :title="l.hint(!!data.zh.series[id], data.series[id][0])" @click="emit('album', id)">{{ l.album(id) }} ›</button>
+          :title="l.hint(!!data.zh.series[id], data.series[id]?.[0] ?? '')" @click="emit('album', id)">{{ l.album(id) }} ›</button>
       </section>
     </div>
   </div>
@@ -184,9 +211,9 @@ watch(() => props.card.id, async () => {
       <button class="button is-small" @click="pairError = false">{{ l.t('重新加载') }}</button>
     </div>
     <button v-else-if="showImage" class="pair-art" :aria-label="l.t('放大合卡')" :disabled="!pairReady"
-      @click="enlarge(artHost + pair.path, pairLabel)">
+      @click="enlarge(pairSource, pairLabel)">
       <span v-if="!pairReady">{{ l.t('正在加载合卡…') }}</span>
-      <img :key="pair.path" :src="artHost + pair.path" :alt="pairLabel" referrerpolicy="no-referrer"
+      <img :key="pairSource" :src="pairSource" :alt="pairLabel"
         @load="pairReady = true" @error="pairError = true" />
     </button>
     <div id="pairNames" class="line">
@@ -198,7 +225,7 @@ watch(() => props.card.id, async () => {
   </dialog>
   <dialog ref="zoom" class="zoom" @click="zoom?.close()" @close="preview.url = ''">
     <button class="delete" :aria-label="l.t('关闭大图')"></button>
-    <img v-if="preview.url" :src="preview.url" :alt="preview.alt" referrerpolicy="no-referrer" />
+    <img v-if="preview.url" :src="preview.url" :alt="preview.alt" />
   </dialog>
 </template>
 

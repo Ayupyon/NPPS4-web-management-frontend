@@ -19,9 +19,12 @@ const expanded = ref(new Set([
 ]))
 const tokens = computed(() => words(search.value))
 const options = computed(() => {
-  if (!searchablePickers.has(props.facet)) return props.index.options[props.facet]
+  const list = props.singleRole
+    ? props.index.options[props.facet].filter(o => !!props.index.data.people[+o.id])
+    : props.index.options[props.facet]
+  if (!searchablePickers.has(props.facet)) return list
   const direct = props.facet === 'who' && normalize(search.value).match(/^(?:id:?)?(\d+)$/)
-  return props.index.options[props.facet].filter(o => {
+  return list.filter(o => {
     if (props.facet === 'tag' && category.value !== '全部' && specialGroupByTag.get(o.id) !== category.value) return false
     return direct ? o.id === direct[1] : tokens.value.every(w => o.search.includes(w))
   })
@@ -29,11 +32,16 @@ const options = computed(() => {
 const groups = computed(() => {
   const exact = props.index.groups.find(g => props.index.texts.some(l => normalize(l.t(g.name)) === normalize(search.value)))
   return props.index.groups.filter(g => !exact || g === exact).map(g => ({
-    name: g.name, members: g.members.filter(m => tokens.value.every(w => m.search.includes(w))),
+    name: g.name,
+    members: g.members.filter(m =>
+      (!props.singleRole || m.ids.some(id => !!props.index.data.people[+id]))
+      && tokens.value.every(w => m.search.includes(w))),
   })).filter(g => g.members.length)
 })
 const visible = computed(() => grouped.value ? groups.value.flatMap(g => g.members.flatMap(m => m.ids)) : options.value.map(o => o.id))
-const chosenCount = computed(() => grouped.value ? new Set([...draft.value].map(id => props.index.roles.get(id))).size : draft.value.size)
+const chosenCount = computed(() => grouped.value
+  ? new Set([...draft.value].map(id => props.index.roles.get(id) ?? id)).size
+  : draft.value.size)
 const placeholder = computed(() => props.l.t(grouped.value ? '搜索团体、角色名或别名' :
   props.facet === 'who' ? '输入角色 ID 或搜索角色名' : props.facet === 'album' ? '搜索套卡名称、团队或系列 ID' : '搜索选项'))
 

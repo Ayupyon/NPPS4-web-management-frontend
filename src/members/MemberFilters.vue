@@ -26,8 +26,12 @@ function summary(key: Facet) {
   const ids = props.filters[key]
   if (!ids) return props.l.t(key === 'who' ? '按团体选择' : '不限')
   if (key === 'who') {
-    const roles = new Set(ids.map(id => props.index.roles.get(id)!))
-    return roles.size === 1 ? props.l.name([...roles][0].card) : props.l.picked(roles.size)
+    const roles = new Set(ids.map(id => props.index.roles.get(id) ?? id))
+    if (roles.size === 1) {
+      const [only] = roles
+      return typeof only === 'string' ? props.l.option('who', only) : props.l.name(only.card)
+    }
+    return props.l.picked(roles.size)
   }
   return ids.length === 1 ? props.l.option(key, ids[0]) : props.l.picked(ids.length)
 }

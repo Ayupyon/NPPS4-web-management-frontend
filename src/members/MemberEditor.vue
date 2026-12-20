@@ -2,12 +2,19 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { ApiError } from '../api/client'
-import { loadOverrides, memberDestination, saveOverride, type OverrideSnapshot } from '../api/members'
-import { artHost, cardLevelCap, effects, number, statsAt, triggers, type Card, type Catalog } from './catalog'
+import { cardPreview } from '../api/catalog'
+import {
+  loadOverride, memberDestination, readOverrideSnapshot, saveOverride, writableSnapshot,
+  type MemberOverride, type OverrideReadSnapshot, type OverrideSnapshot,
+} from '../api/members'
+import PendingDeployment from '../components/PendingDeployment.vue'
+import { cardLevelCap, effects, number, statsAt, triggers, type Card, type Catalog } from './catalog'
 import {
   attributes, changedSkillFields, draftKey, editableFields, evaluateEdits, previewEdits, skillScope,
   type Changes, type Field, type Group,
 } from './editor'
+import { forgetDetail, loadPeerDetails, loadTemplate } from './loaders'
+import type { MemberIndex } from './search'
 import type { MemberText } from './text'
 import { buildGrowth, cellEdits, defaultGrowth, modes, restoreGrowth, type CellEdit } from './growth'
 import GrowthEditor from './GrowthEditor.vue'
@@ -20,7 +27,9 @@ import SkillTypeDialog from './SkillTypeDialog.vue'
 import SkillComparison from './SkillComparison.vue'
 import { canChoose, createLibrary, isSkill, typeLabel } from './skillTemplates'
 
-const props = defineProps<{ card: Card; data: Catalog; l: MemberText }>()
+const props = defineProps<{
+  card: Card; data: Catalog; l: MemberText; index?: MemberIndex; initialSnapshot?: OverrideReadSnapshot
+}>()
 // The router keys this component by path. Each unit owns a fresh edit session.
 const { card, data } = props
 const t = (key: string) => props.l.t(key)
@@ -53,10 +62,12 @@ const settings = ref(defaultGrowth(presets, cap))
 const previewLevel = ref(top)
 const rank = ref(card.rank === 2 ? 1 : 0)
 const artFailed = ref(false)
+const artPreview = computed(() => cardPreview(card, rank.value ? 'rank_max' : 'normal', 'medium'))
 watch(rank, () => { artFailed.value = false })
 const review = ref<HTMLDialogElement>()
-const scope = skillScope(card, data)
-const scopeLabel = computed(() => card.rarity + ' · ' + t(scope.promo ? '特典卡' : '非特典卡'))
+const peerIds = ref<number[]>(props.initialSnapshot?.original_peer_ids ?? [])
+const scope = computed(() => skillScope(card, data, peerIds.value))
+const scopeLabel = computed(() => card.rarity + ' · ' + t(scope.value.promo ? '特典卡' : '非特典卡'))
 const syncSkills = ref(false)
 const syncDialog = ref<HTMLDialogElement>()
 type Plan = ReturnType<typeof library.prepare>
@@ -79,7 +90,7 @@ const fromRepository = ref(false)
 const confirmRepository = ref(false)
 const success = ref('')
 const remoteRecord = computed(() => {
-  const record = repository.value?.document.overrides[card.id]
+  const record = repository.value?.record
   return record ? JSON.stringify(record) : null
 })
 try {
@@ -103,7 +114,7 @@ function changeSkill(sid:number) {
 }
 const result = computed(() => evaluateEdits(fields.value, edits.value))
 const syncNeeded = computed(() => {
-  if (!syncSkills.value || scope.cards.length < 2 || storageError.value === 'read') return false
+  if (!syncSkills.value || scope.value.cards.length < 2 || storageError.value === 'read') return false
   const local = library.decode(card, localRaw.value)
   return local.sid !== templateSid.value || changedSkillFields(fields.value, local.changes, result.value.changes).length > 0
 })
@@ -230,32 +241,83 @@ function describeError(error: unknown) {
   }
   return error instanceof Error ? error.message : t('请检查输入')
 }
+async function applySnapshot(snapshot: OverrideReadSnapshot, initial: boolean) {
+  const revision = writableSnapshot(snapshot)
+  const raw = snapshot.record
+  if (raw?.skillTemplate?.sid && props.index && !data.skillLevels[raw.skillTemplate.sid]?.length) {
+    await loadTemplate(props.index, raw.skillTemplate.sid)
+    library.refresh()
+  }
+  const record = library.decode(card, raw ? JSON.stringify(raw) : null)
+  restoreGrowth(record.growth, defaultGrowth(presets, cap))
+  const follow = initial ? raw || !localRaw.value : fromRepository.value && !conflict.value
+  repository.value = { ...snapshot, ...revision }
+  conflict.value = false
+  if (follow && !dirty.value && !savedCount.value && !typeDialog.value && !pending.value) {
+    loadRecord(remoteRecord.value, true)
+  }
+}
+async function applyInitialSnapshot(snapshot: OverrideReadSnapshot) {
+  try {
+    await applySnapshot(snapshot, true)
+  } catch (error) {
+    repository.value = undefined
+    repositoryError.value = describeError(error)
+  }
+}
 async function refresh(initial = false) {
   loading.value = true
   repositoryError.value = ''
   success.value = ''
   try {
-    const snapshot = await loadOverrides()
-    const raw = snapshot.document.overrides[card.id]
-    const record = library.decode(card, raw ? JSON.stringify(raw) : null)
-    restoreGrowth(record.growth, defaultGrowth(presets, cap))
-    const follow = initial ? raw || !localRaw.value : fromRepository.value && !conflict.value
-    repository.value = snapshot
-    conflict.value = false
-    if (follow && !dirty.value && !savedCount.value && !typeDialog.value && !pending.value) {
-      loadRecord(remoteRecord.value, true)
+    const snapshot = await readOverrideSnapshot(card.id)
+    if (props.index && snapshot.original_peer_ids.length) {
+      await loadPeerDetails(props.index, [card.id, ...snapshot.original_peer_ids], {
+        storage: typeof localStorage !== 'undefined' ? localStorage : undefined,
+        draftKey,
+        extraSids: snapshot.record?.skillTemplate?.sid ? [snapshot.record.skillTemplate.sid] : [],
+      })
+      library.refresh()
     }
+    peerIds.value = snapshot.original_peer_ids
+    if (scope.value.cards.length < 2) syncSkills.value = false
+    await applySnapshot(snapshot, initial)
   } catch (error) {
     repository.value = undefined
     repositoryError.value = describeError(error)
   } finally { loading.value = false }
 }
-function reviewRepository() {
+async function reviewRepository() {
   if (!repository.value || conflict.value || invalid.value || !remoteDirty.value || publishing.value) return
+  loading.value = true
+  repositoryError.value = ''
   try {
-    const entries = repository.value.document.overrides
+    const entries: Record<string, MemberOverride> = {}
+    if (repository.value.record) entries[card.id] = repository.value.record
+    if (syncSkills.value && scope.value.cards.length > 1) {
+      const peers = await Promise.all(
+        scope.value.cards.filter(r => r.id !== card.id).map(r => loadOverride(r.id))
+      )
+      for (const peer of peers) {
+        if (peer.base_commit_sha !== repository.value.base_commit_sha) {
+          conflict.value = true
+          repositoryError.value = describeError(new ApiError('', 409))
+          return
+        }
+        if (peer.record) entries[peer.record.unitId] = peer.record
+      }
+      if (props.index) {
+        const missingSids = [...new Set(Object.values(entries)
+          .map(e => e.skillTemplate?.sid)
+          .filter((s): s is number => !!s && !data.skillLevels[s]?.length))]
+        if (missingSids.length) {
+          await Promise.all(missingSids.map(s => loadTemplate(props.index!, s)))
+          library.refresh()
+        }
+      }
+    }
     const snapshot = new Map<string, string>()
-    for (const r of scope.cards) {
+    for (const r of scope.value.cards) {
       if (entries[r.id]) snapshot.set(draftKey(r.id), JSON.stringify(entries[r.id]))
     }
     const storage = {
@@ -264,12 +326,13 @@ function reviewRepository() {
       removeItem: (key: string) => { snapshot.delete(key) },
     }
     const plan = (sync: boolean) => library.prepare(storage, card, remoteRecord.value, templateSid.value,
-      result.value.changes, draftGrowth.value, sync)
+      result.value.changes, draftGrowth.value, sync, peerIds.value)
     const single = plan(false)
     pending.value = syncSkills.value && (single.typeChanged || single.fields.length) ? plan(true) : single
     confirmRepository.value = true
     syncDialog.value?.showModal()
   } catch (error) { repositoryError.value = describeError(error) }
+  finally { loading.value = false }
 }
 async function publish(plan: Plan) {
   if (!repository.value || publishing.value || !confirmRepository.value || pending.value !== plan) return
@@ -280,7 +343,8 @@ async function publish(plan: Plan) {
     const record = plan.source ? JSON.parse(plan.source) : { unitId: card.id, changes: {} }
     const ids = plan.cards.length > 1 ? plan.cards.map(c => c.id) : []
     const next = await saveOverride(repository.value.base_commit_sha, record, ids)
-    repository.value = next
+    if (props.index) forgetDetail(props.index, card.id)
+    repository.value = { ...next, original_peer_ids: peerIds.value }
     savedSid.value = templateSid.value
     saved.value = { ...result.value.changes }
     savedGrowth.value = growthSnapshot.value
@@ -295,7 +359,7 @@ async function publish(plan: Plan) {
   }
 }
 function prepare(sync:boolean) {
-  return library.prepare(localStorage,card,localRaw.value,templateSid.value,result.value.changes,draftGrowth.value,sync)
+  return library.prepare(localStorage,card,localRaw.value,templateSid.value,result.value.changes,draftGrowth.value,sync,peerIds.value)
 }
 function save() {
   if (!localDirty.value || invalid.value) return
@@ -340,7 +404,8 @@ onBeforeRouteLeave(confirmLeave)
 onBeforeRouteUpdate((to, from) => to.path === from.path || confirmLeave())
 onMounted(() => {
   window.addEventListener('beforeunload', beforeUnload)
-  void refresh(true)
+  if (props.initialSnapshot) void applyInitialSnapshot(props.initialSnapshot)
+  else void refresh(true)
 })
 onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
 </script>
@@ -354,8 +419,8 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
       </div>
       <div class="card-summary">
         <div class="art-preview" :class="card.color">
-          <img v-if="!artFailed" :key="rank" :src="artHost + 'card/v4/' + card.art[rank] + '.png'"
-            :alt="l.name(card)" referrerpolicy="no-referrer" @error="artFailed = true" />
+          <img v-if="!artFailed && artPreview" :key="rank" :src="artPreview"
+            :alt="l.name(card)" @error="artFailed = true" />
           <template v-else>
             <MemberAvatar :card="card" :name="l.name(card)" />
             <button class="button is-small" @click="artFailed = false">{{ t('重新加载') }}</button>
@@ -505,6 +570,7 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
           <button id="refreshOverrides" class="button is-small is-light ml-auto" :disabled="loading || publishing" @click="refresh()">
             {{l.tr('刷新版本','更新','Refresh')}}</button>
         </div>
+        <PendingDeployment class="mt-2" module="units" :draft="hasLocal || localDirty" :committed="repository?.base_commit_sha" />
         <p class="muted mt-2">{{l.tr('草稿保存在本机。覆盖配置写入 static-resources，原版图鉴保持不变。','下書きは端末内、上書き設定は static-resources に保存されます。','Drafts stay on this device. Overrides go to static-resources.')}}</p>
         <div class="line mt-2" v-if="repository && (remoteDirty || (hasLocal && localDirty))">
           <button v-if="remoteDirty" class="button is-small is-light" id="loadRepository" @click="loadRecord(remoteRecord,true)">
@@ -537,7 +603,7 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
     <button id="saveOverrides" class="button is-primary" :disabled="!remoteDirty || invalid || loading || publishing || conflict"
       @click="reviewRepository">{{ l.tr('保存覆盖配置','上書き保存','Save overrides') }}</button>
   </footer>
-  <SkillTypeDialog v-if="typeDialog" :l="l" :data="data" :card="card" :current="templateSid" :library="library"
+  <SkillTypeDialog v-if="typeDialog" :l="l" :data="data" :card="card" :current="templateSid" :library="library" :index="index"
     @cancel="typeDialog=false" @apply="changeSkill"/>
   <dialog ref="syncDialog" class="panel-card confirm-sync" aria-labelledby="syncTitle"
     @close="pending = undefined" @cancel="publishing && $event.preventDefault()" @click.self="!publishing && syncDialog?.close()">
@@ -548,7 +614,7 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
       </div>
       <p class="muted mb-2">{{ l.skill(card) || t('无技能') }} · ID {{ card.sid ?? '—' }} · {{ scopeLabel }}</p>
       <div v-if="confirmRepository" class="repository-note">
-        <b class="member-destination">{{memberDestination(repository, 'units/overrides.json')}}</b>
+        <b class="member-destination">{{memberDestination(repository, 'units/overrides/' + card.id + '/override.json')}}</b>
         <p>{{pending.source ? l.tr('更新本卡完整配置，保留其他卡独立属性。','この部員の設定を更新します。','Replace this card’s configuration.') : l.tr('移除此卡的覆盖配置，恢复原版。','設定を削除して元に戻します。','Remove this override and restore original values.')}}</p>
         <p>{{l.tr('提交到仓库，不会直接修改游戏数据库。','ゲームデータは直接変更されません。','This commit does not directly update game databases.')}}</p>
       </div>

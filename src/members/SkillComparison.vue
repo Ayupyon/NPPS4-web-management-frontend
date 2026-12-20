@@ -13,7 +13,7 @@ const tr = (cn: string, jp: string, en: string) => props.l.tr(cn, jp, en)
 // The preview can reuse the card's original skill ID with a different level table.
 // Read the untouched 59.4 catalog for the left column, independent of saved edits.
 const original = computed(() => editableFields(props.card, props.data))
-const originalMax = computed(() => props.card.sid ? props.data.skillLevels[props.card.sid].length : 0)
+const originalMax = computed(() => props.card.sid ? props.data.skillLevels[props.card.sid]?.length ?? 0 : 0)
 const missing = computed(() => !!originalMax.value && props.level > originalMax.value)
 
 type Value = { text: string; invalid?: boolean }

@@ -24,6 +24,14 @@ function checked<T extends CustomSnapshot>(snapshot: T): T {
 export async function loadCustom() {
   return checked(await request<CustomSnapshot>(path))
 }
+/** Reads one member's `units/custom/<id>/unit.json` without loading the other custom members. */
+export async function loadCustomMember(id: number) {
+  const raw = await request<MemberRevision & { document: CustomMember }>(path + '/' + id)
+  return checked<CustomSnapshot>({
+    ...raw,
+    document: { schema_version: 1, base_client_version: '59.4', members: { [id]: raw.document } },
+  })
+}
 export async function saveCustom(base: string, id: number | undefined, document: CustomMember) {
   const saved = checked(await request<CustomSnapshot & {id: number}>(id ? path + '/' + id : path, {
     method: id ? 'PUT' : 'POST', body: { base_commit_sha: base, document },

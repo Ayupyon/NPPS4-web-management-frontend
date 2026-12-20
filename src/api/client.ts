@@ -38,7 +38,11 @@ function friendly(status: number, detail: string, retryAfter: number | null, pat
 
 export async function request<T>(
   path: string,
-  opts: { method?: string; body?: unknown; skipAuthRedirect?: boolean; rawValidator?: (rawText: string) => void } = {},
+  opts: {
+    method?: string; body?: unknown; skipAuthRedirect?: boolean; rawValidator?: (rawText: string) => void
+    /** Cancels a superseded query. The abort error is rethrown unchanged. */
+    signal?: AbortSignal
+  } = {},
 ): Promise<T> {
   const method = (opts.method ?? 'GET').toUpperCase()
   const headers: Record<string, string> = { Accept: 'application/json' }
@@ -50,8 +54,9 @@ export async function request<T>(
   }
   let resp: Response
   try {
-    resp = await fetch(path, { method, headers, body, credentials: 'include' })
-  } catch {
+    resp = await fetch(path, { method, headers, body, credentials: 'include', signal: opts.signal })
+  } catch (error) {
+    if (opts.signal?.aborted) throw error
     throw new ApiError('无法连接到管理 API，请确认服务已启动', 0)
   }
   if (!resp.ok) {

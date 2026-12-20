@@ -1,23 +1,26 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRouter } from 'vue-router'
 import { ApiError } from '../api/client'
-import { artwork, loadCustom, saveCustom, type CustomSnapshot } from '../api/customMembers'
+import { artwork, loadCustom, loadCustomMember, saveCustom, type CustomSnapshot } from '../api/customMembers'
 import type { Catalog } from './catalog'
 import { defaults, growthBase, imagePrefix, keepAwakenedArt, newMember, payload, type CustomMember, type Slot } from './custom'
 import { renderCrop } from './customCrop'
 import { customDraft, type CustomDraft } from './customDrafts'
 import { restoreGrowth } from './growth'
+import { ensureGrowthBase, loadDetail, loadTemplate } from './loaders'
+import type { MemberIndex } from './search'
 import { createLibrary } from './skillTemplates'
 import type { Changes } from './editor'
 import type { MemberText } from './text'
 
-export function useCustomSession(props: { identity?: number; l: MemberText }, data: Catalog) {
+export function useCustomSession(props: { identity?: number; index: MemberIndex; l: MemberText }, data: Catalog) {
   const { identity } = props
   const router = useRouter()
   const tr: MemberText['tr'] = (...args) => props.l.tr(...args)
   const form = ref(newMember(data))
   const edits = ref<Record<string, string>>({})
   const repository = shallowRef<CustomSnapshot>()
+  const allRepository = shallowRef<CustomSnapshot>()
   const saved = computed(() => identity ? repository.value?.document.members[identity] : undefined)
   const version = ref('')
   const original = ref<string>()
@@ -44,6 +47,18 @@ export function useCustomSession(props: { identity?: number; l: MemberText }, da
     if (value && identity) return artwork(identity, slot, version.value)
   }
 
+  async function ensureMemberDeps(member: CustomMember) {
+    const kind = member.kind ?? 1
+    await ensureGrowthBase(props.index, kind, member.rarity, member.color)
+    if (member.baseId && !props.index.byId.has(member.baseId)) {
+      await loadDetail(props.index, member.baseId).catch(() => {})
+    }
+    if (member.sid && !data.skillLevels[member.sid]?.length) {
+      await loadTemplate(props.index, member.sid)
+    }
+    library.refresh()
+  }
+
   function assign(member: CustomMember, ref: string, local?: CustomDraft) {
     // Schema 1 records written before the type selector were regular cards.
     const kind = member.kind ?? 1
@@ -68,6 +83,11 @@ export function useCustomSession(props: { identity?: number; l: MemberText }, da
     ready.value = true
   }
 
+  async function loadAllCustom() {
+    if (offline) return
+    allRepository.value = await loadCustom()
+  }
+
   async function refresh(initial = false) {
     busy.value = true
     error.value = ''
@@ -75,8 +95,13 @@ export function useCustomSession(props: { identity?: number; l: MemberText }, da
     try {
       if (!offline) {
         try {
-          repository.value = await loadCustom()
-          if (identity && !saved.value) throw Error(props.l.t('此编号没有对应卡片'))
+          if (identity) {
+            repository.value = await loadCustomMember(identity)
+            if (!saved.value) throw Error(props.l.t('此编号没有对应卡片'))
+          } else {
+            const loaded = await loadCustom()
+            repository.value = allRepository.value = loaded
+          }
         } catch (e) {
           repository.value = undefined
           remoteError.value = (e as Error).message
@@ -86,13 +111,18 @@ export function useCustomSession(props: { identity?: number; l: MemberText }, da
       if (initial || !ready.value) {
         try {
           const local = await customDraft(identity)
-          if (local) assign(local.member, local.ref, local)
+          if (local) {
+            await ensureMemberDeps(local.member)
+            assign(local.member, local.ref, local)
+          }
         } catch {
           error.value = tr('无法读取本机草稿','下書きを読めません','Cannot read local draft')
         }
         if (!ready.value && (saved.value || !identity)) {
           const warning = error.value
-          assign(saved.value ?? newMember(data), head)
+          const target = saved.value ?? newMember(data)
+          await ensureMemberDeps(target)
+          assign(target, head)
           error.value = warning
         }
       }
@@ -100,6 +130,7 @@ export function useCustomSession(props: { identity?: number; l: MemberText }, da
       if (!identity || (saved.value && original.value === JSON.stringify(saved.value))) version.value = head
       conflict.value = !!(identity && head && head !== version.value)
       if (conflict.value && !changed.value && saved.value) {
+        await ensureMemberDeps(saved.value)
         assign(saved.value, head)
         conflict.value = false
       }
@@ -175,7 +206,8 @@ export function useCustomSession(props: { identity?: number; l: MemberText }, da
         }
       }
       const snapshot = await saveCustom(version.value, identity, document)
-      repository.value = snapshot
+      repository.value = allRepository.value = snapshot
+      await ensureMemberDeps(snapshot.document.members[snapshot.id])
       assign(snapshot.document.members[snapshot.id], snapshot.base_commit_sha)
       message.value = tr('已提交','保存済み','Committed') + ' · ' + snapshot.base_commit_sha.slice(0, 8)
       try { await customDraft(identity, null) }
@@ -204,6 +236,6 @@ export function useCustomSession(props: { identity?: number; l: MemberText }, da
   onMounted(() => { window.addEventListener('beforeunload', unload); void refresh(true) })
   onBeforeUnmount(() => window.removeEventListener('beforeunload', unload))
 
-  return { form, edits, repository, saved, ready, busy, dirty, changed, draft, message, error,
-    offline, remoteError, conflict, source, refresh, saveDraft, reset, publish, library, keepLocal }
+  return { form, edits, repository, allRepository, saved, ready, busy, dirty, changed, draft, message, error,
+    offline, remoteError, conflict, source, refresh, loadAllCustom, saveDraft, reset, publish, library, keepLocal }
 }

@@ -2,11 +2,13 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { artwork } from '../api/customMembers'
 import { memberDestination } from '../api/members'
+import PendingDeployment from '../components/PendingDeployment.vue'
 import { cardLevelCap, colors, kindOrder, kinds, rarities, statsAt, type Card } from './catalog'
-import { activeSlot, customCard, defaults, growthBase, imagePrefix, keepAwakenedArt, kindProfile, planPreset, type Slot } from './custom'
+import { activeSlot, customCard, defaults, growthBase, imagePrefix, keepAwakenedArt, kindProfile, newMember, planPreset, type Slot } from './custom'
 import { centered, type Frame } from './customCrop'
 import { editableFields, evaluateEdits, previewEdits, type Group } from './editor'
 import { buildGrowth, cellEdits } from './growth'
+import { ensureGrowthBase, ensurePracticeSkills, loadTemplate } from './loaders'
 import type { MemberIndex } from './search'
 import { isSkill, typeLabel } from './skillTemplates'
 import type { MemberText } from './text'
@@ -27,8 +29,8 @@ const { data } = props.index
 const t = (s: string) => props.l.t(s)
 const leaderOption = (text: string) => text.replace('{{effect_value}}', 'X')
 const tr: MemberText['tr'] = (...args) => props.l.tr(...args)
-const { form, edits, repository, saved, ready, busy, dirty, draft, changed, message, error, offline,
-  remoteError, conflict, source, refresh, saveDraft, reset, publish, library, keepLocal } = useCustomSession(props, data)
+const { form, edits, repository, allRepository, saved, ready, busy, dirty, draft, changed, message, error, offline,
+  remoteError, conflict, source, refresh, loadAllCustom, saveDraft, reset, publish, library, keepLocal } = useCustomSession(props, data)
 const group = ref<'profile' | Group>('profile')
 const tabs = computed(() => [
   { id:'profile', label:tr('资料与卡面','基本情報・画像','Profile & art') },
@@ -67,7 +69,7 @@ const chosenId = ref<string>()
 // A custom name remains free text. Keep the exact version highlighted for this session.
 const nameSelection = computed(() => {
   const value = form.value.name.trim()
-  const matches = (id: string) => props.index.texts.some(text => text.person(+id) === value)
+  const matches = (id: string) => !!value && props.index.texts.some(text => text.person(+id) === value)
   const id = chosenId.value && matches(chosenId.value) ? chosenId.value
     : props.index.options.who.find(option => matches(option.id))?.id
   return id ? [id] : []
@@ -85,7 +87,11 @@ const crop = computed(() => frame.value?.mode === 'crop' && group.value === 'pro
 const unskilled = computed(() => customCard(base.value, form.value))
 const unit = computed(() => library.resolve(unskilled.value, form.value.sid).card)
 const template = computed(() => library.skills.get(form.value.sid))
-const practiceSkills = computed(() => [...library.skills.values()].filter(c => c.kind === 4 && c.effect === 0))
+const practiceRevision = ref(0)
+const practiceSkills = computed(() => {
+  void practiceRevision.value
+  return [...library.skills.values()].filter(c => c.kind === 4 && c.effect === 0)
+})
 const levels = computed(() => data.skillLevels[form.value.sid] ?? [])
 const previewText = computed(() => ({ ...props.l, skill: (c: Card) => form.value.skillName.trim() || props.l.skill(c) }))
 const fields = computed(() => editableFields(unit.value, data))
@@ -101,7 +107,24 @@ const rows = (card: Card) => Array.from({ length: cap.value }, (_, i) => statsAt
 const original = computed(() => rows(base.value))
 const curves = computed(() => buildGrowth(rows(preview.value.card), form.value.growth.levels, cells.value))
 const active = computed(() => curves.value[form.value.growth.mode])
-const customList = computed(() => Object.entries(repository.value?.document.members ?? {}).reverse())
+const customList = computed(() => Object.entries(allRepository.value?.document.members ?? repository.value?.document.members ?? {}).reverse())
+const pickerLoading = ref(false)
+async function openCustomPicker() {
+  picker.value?.showModal()
+  if (!allRepository.value && !pickerLoading.value) {
+    pickerLoading.value = true
+    try { await loadAllCustom() }
+    catch { /* Keep existing list if listing fails. */ }
+    finally { pickerLoading.value = false }
+  }
+}
+watch([group, () => form.value.kind], async ([tab, kind]) => {
+  if (tab === 'skill' && kind === 4) {
+    await ensurePracticeSkills(props.index)
+    library.refresh()
+    practiceRevision.value++
+  }
+})
 const status = computed(() => {
   if (invalid.value) return t('请检查输入')
   if (message.value) return message.value
@@ -144,6 +167,18 @@ async function asMainImage(image: string) {
 async function changeBase(rarity: string, color: string, kind = form.value.kind) {
   const f = form.value
   if (f.kind === kind && rarity === f.rarity && color === f.color) return
+  uploading.value = true
+  try {
+    await ensureGrowthBase(props.index, kind, rarity, color)
+    const defaultTarget = newMember(data, kind, rarity, color)
+    if (defaultTarget.sid && !data.skillLevels[defaultTarget.sid]?.length) {
+      await loadTemplate(props.index, defaultTarget.sid)
+    }
+    library.refresh()
+  } catch (e) {
+    error.value = (e as Error).message
+    return
+  } finally { uploading.value = false }
   const plan = planPreset(data, f, edits.value, kind, rarity, color)
   const { next } = plan
   const warnings = []
@@ -228,11 +263,12 @@ async function submit() {
     <span class="muted" v-if="repository">static-resources · {{ repository.base_commit_sha.slice(0,8) }}</span>
     <span v-else-if="offline" class="muted">{{tr('离线预览 · 仅本机草稿','オフライン · 下書きのみ','Offline · local drafts only')}}</span>
     <router-link v-if="identity" to="/members/custom/new" class="button is-small is-light">＋ {{tr('新建','新規','New')}}</router-link>
-    <button v-if="!offline" class="button is-small is-light ml-auto" :disabled="busy" @click="picker?.showModal()">
-      {{tr('已创建的社员','作成済み','My members')}} · {{customList.length}}
+    <button v-if="!offline" class="button is-small is-light ml-auto" :disabled="busy" @click="openCustomPicker">
+      {{tr('已创建的社员','作成済み','My members')}}{{allRepository ? ' · ' + customList.length : ''}}
     </button>
     <button v-if="!offline" class="button is-small is-light" :disabled="busy" @click="refresh()">{{tr('刷新版本','更新','Refresh')}}</button>
   </div>
+  <PendingDeployment v-if="!offline" class="mb-3" module="units" :draft="draft || dirty" :committed="repository?.base_commit_sha" />
   <p v-if="remoteError" class="notification is-warning is-light">
     {{tr('暂时无法读取自定义社员仓库。','読み込みに失敗しました。','Could not load custom members.')}} {{remoteError}}
   </p>
@@ -452,7 +488,7 @@ async function submit() {
   </div>
   <MemberPicker v-if="choosingName" facet="who" single-role :index="index" :l="l" :filters="{ who: nameSelection }"
     @choose="chooseName" @close="choosingName=false" />
-  <SkillTypeDialog v-if="typeDialog" :l="l" :card="unskilled" :data="data" :library="library"
+  <SkillTypeDialog v-if="typeDialog" :l="l" :card="unskilled" :data="data" :library="library" :index="index"
     :current="form.sid" @apply="changeSkill" @cancel="typeDialog=false" />
   <dialog class="panel-card zoom-modal" ref="zoom" @click.self="zoom?.close()">
     <div class="line switches mb-3">
@@ -469,10 +505,11 @@ async function submit() {
     <div class="line mb-4"><h2 class="panel-title mb-0">{{tr('已创建的社员','作成済み','Custom members')}}</h2>
       <button class="delete ml-auto" :aria-label="t('关闭')" @click="picker?.close()"></button>
     </div>
-    <p v-if="!customList.length" class="muted">{{tr('还没有已提交的自定义社员。','まだ部員がいません。','No custom members yet.')}}</p>
+    <p v-if="pickerLoading" class="muted">{{tr('正在加载…','読み込み中…','Loading…')}}</p>
+    <p v-else-if="!customList.length" class="muted">{{tr('还没有已提交的自定义社员。','まだ部員がいません。','No custom members yet.')}}</p>
     <router-link v-for="[key,c] in customList" :key="key" class="line saved-member"
       :to="'/members/custom/'+key+'/edit'" @click="picker?.close()">
-      <CustomPortrait :src="artwork(+key,'main',repository!.base_commit_sha,c.frames?.main?.mode==='crop')" :color="c.color" :rarity="c.rarity"
+      <CustomPortrait :src="artwork(+key,'main',(allRepository||repository)!.base_commit_sha,c.frames?.main?.mode==='crop')" :color="c.color" :rarity="c.rarity"
         :awake="c.awakenedOnly" :label="c.name" />
       <span class="cut"><b>{{c.name}}</b> {{c.title}}<br><span class="muted">#{{key}} · {{t(kinds[c.kind ?? 1])}} · {{c.rarity}} · {{c.color}}</span></span>
       <span class="ml-auto">›</span>
@@ -494,7 +531,7 @@ async function submit() {
     <p>{{t('卡片技能')}} · {{previewText.skill(unit) || t('无技能')}} · {{typeLabel(unit,l)}}</p>
     <p>{{t('主唱技能')}} · {{l.leader(preview.card)}}</p>
     <div class="muted my-3">
-      <b class="member-destination">{{memberDestination(repository, 'units/custom.json')}}</b>
+      <b class="member-destination">{{memberDestination(repository, identity ? 'units/custom/' + identity + '/unit.json' : 'units/custom.json')}}</b>
       <p>{{tr('配置和图片将一起提交，游戏数据库保持不变。公开仓库中的原图和裁切图对所有人可见。',
         '設定と画像をまとめて保存します。ゲームデータは変更されません。公開リポジトリでは元画像と切り抜き画像も公開されます。',
         'Commit settings and artwork together. Game data stays unchanged. In a public repository, anyone can view the originals and crops.')}}</p>

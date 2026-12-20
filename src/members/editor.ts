@@ -24,12 +24,12 @@ export const draftKey = (id: number) => 'npps4.members.59.4.draft.' + id
 // base shifts the entire curve, including the levels unlocked above 100.
 export function editableFields(card: Card, data: Catalog) {
   const top = card.stats[card.stats.length - 1]
-  const growth = data.growth[card.pattern]
+  const growth = data.growth[card.pattern] ?? []
   const fields: Field[] = attributes.map((label, i) => ({
     key: 'stat.' + i, group: 'stats', label, base: top[i + 1],
-    min: 1 + Math.max(...growth.map(offset => offset[i])),
+    min: growth.length ? 1 + Math.max(...growth.map(offset => offset[i])) : 1,
   }))
-  if (card.sid) data.skillLevels[card.sid].forEach((row, index) => {
+  if (card.sid) (data.skillLevels[card.sid] ?? []).forEach((row, index) => {
     const level = index + 1
     const add = (col: number, label: string, min = 0, decimal = false, max?: number) => {
       fields.push({ key: 'skill.' + level + '.' + col, group: 'skill', level, label, base: row[col]!, min, decimal, max })
@@ -81,10 +81,12 @@ export function previewEdits(card: Card, data: Catalog, changes: Changes) {
   const extra = card.extra.map(([tag, attr, rate], i): Card['extra'][number] => [tag, attr, changes['extra.' + i] ?? rate])
   const updated = { ...card, stats, extra, rate: changes.rate ?? card.rate }
   if (!card.sid || !Object.keys(changes).some(key => key.startsWith('skill.'))) return { card: updated, data }
+  const existing = data.skillLevels[card.sid]
+  if (!existing) return { card: updated, data }
 
   // Several cards can share a skill ID. Only the isolated preview receives the
   // replacement rows. The catalog and other editors keep their original tables.
-  const levels = data.skillLevels[card.sid].map((row, i) =>
+  const levels = existing.map((row, i) =>
     row.map((n, col) => col === 5 ? n : changes['skill.' + (i + 1) + '.' + col] ?? n) as typeof row)
   return { card: updated, data: { ...data, skillLevels: { ...data.skillLevels, [card.sid]: levels } } }
 }
@@ -125,13 +127,34 @@ export function writeDraft(storage: Pick<Storage, 'setItem' | 'removeItem'>, id:
   putRaw(storage, draftKey(id), encodeDraft(id, changes, growth))
 }
 
-export function skillScope(card: Card, data: Catalog) {
-  const promo = card.kind === 3
-  const peers = card.sid && card.trigger
-    ? data.cards.filter(c => c.id !== card.id && c.sid === card.sid) : []
-  const matching = peers.filter(c => c.rarity === card.rarity && (c.kind === 3) === promo)
+export function skillScope(card: Card, data: Catalog, peerIds?: readonly number[]) {
+  const source = data.baselines?.get(card.id) ?? card
+  const promo = source.kind === 3
+  const known = new Map<number, Card>()
+  for (const c of data.cards) known.set(c.id, data.baselines?.get(c.id) ?? c)
+  if (data.baselines) {
+    for (const [id, baseline] of data.baselines) known.set(id, baseline)
+  }
+  if (peerIds !== undefined) {
+    const uniquePeerIds = new Set(peerIds)
+    if (uniquePeerIds.size < 2 || !uniquePeerIds.has(source.id)) {
+      return { shared: false, promo, cards: [source] }
+    }
+    const matching = [...uniquePeerIds]
+      .filter(id => id !== source.id)
+      .map(id => {
+        const peer = known.get(id)
+        if (!peer) throw new Error(`Missing baseline card for peer ${id}`)
+        return peer
+      })
+      .sort((a, b) => a.no - b.no)
+    return { shared: true, promo, cards: [source, ...matching] }
+  }
+  const peers = source.sid && source.trigger
+    ? [...known.values()].filter(c => c.id !== source.id && c.sid === source.sid) : []
+  const matching = peers.filter(c => c.rarity === source.rarity && (c.kind === 3) === promo)
     .sort((a, b) => a.no - b.no)
-  return { shared: peers.length > 0, promo, cards: [card, ...matching] }
+  return { shared: peers.length > 0, promo, cards: [source, ...matching] }
 }
 
 export function changedSkillFields(fields: Field[], saved: Changes, changes: Changes) {
@@ -141,9 +164,10 @@ export function changedSkillFields(fields: Field[], saved: Changes, changes: Cha
 // Build a reviewable snapshot. Only skill fields touched since the last save
 // propagate, including a change back to the master value.
 export function prepareSkillSync(storage: DraftStorage, card: Card, data: Catalog,
-  saved: Changes, changes: Changes, growth?: GrowthDraft) {
-  const { cards } = skillScope(card, data)
-  const fields = changedSkillFields(editableFields(card, data), saved, changes)
+  saved: Changes, changes: Changes, growth?: GrowthDraft, peerIds?: readonly number[]) {
+  const { cards } = skillScope(card, data, peerIds)
+  const source = cards[0]
+  const fields = changedSkillFields(editableFields(source, data), saved, changes)
   if (cards.length < 2 || !fields.length) throw new Error('No shared skill changes')
   const overwrites = new Set<number>()
   const writes = cards.map(target => {
@@ -151,7 +175,7 @@ export function prepareSkillSync(storage: DraftStorage, card: Card, data: Catalo
     const before = storage.getItem(key)
     const targetFields = editableFields(target, data)
     const old = decodeDraft(before, target.id, targetFields)
-    if (target.id === card.id) {
+    if (target.id === source.id) {
       if (targetFields.some(f => old.changes[f.key] !== saved[f.key])) throw new Error('Stale source draft')
       return { key, before, after: encodeDraft(target.id, changes, growth) }
     }

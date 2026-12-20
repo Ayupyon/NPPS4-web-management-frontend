@@ -30,8 +30,18 @@ export interface SyncStatus {
   github_head_sha: string | null
   github_head_message: string | null
   in_sync: boolean | null
+  /** Per module (`units`, `items`, `songs`, `events`) comparison of GitHub HEAD with the installed release. */
+  modules?: Record<string, ModuleDeployment>
+  pending_deployment?: boolean
   latest_workflow: LatestWorkflow | null
   error: string | null
+}
+
+export interface ModuleDeployment {
+  active_revision: string | null
+  github_head_sha: string | null
+  in_sync: boolean
+  pending_deployment: boolean
 }
 
 export interface SyncNowResponse {
