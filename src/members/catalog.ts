@@ -36,6 +36,9 @@ export interface Card {
   extra: [tag: number, attribute: number, rate: number][]
   icon: string
   art: [number, number]
+  /** Admin API preview URLs. Absent on cards built locally from a form. */
+  previews?: Record<string, string | string[]>
+  paired?: boolean
 }
 export interface PairArt { ids: [number, number]; path: string }
 export interface Catalog {
@@ -53,6 +56,8 @@ export interface Catalog {
   }
   en: { tags: Names; skills: Names }
   centers: Record<Language, { name: Record<string, string>; description: Names; target: Names; extra: Names }>
+  /** Installed baselines of units whose effective card was edited, keyed by unit ID. */
+  baselines?: Map<number, Card>
 }
 
 export const languages: Language[] = ['zh-CN', 'ja', 'en']
@@ -98,21 +103,22 @@ export const specialGroupByTag = new Map(Object.entries(specialGroups).flatMap((
 export type Filters = Partial<Record<Facet, string[]>>
 export const defaultFilters = (): Filters => ({ kind: [...common] })
 export const defaultKinds = (ids: string[] = []) => ids.length === common.length && common.every(id => ids.includes(id))
-export const artHost = 'https://card.ganbaru.by/'
 export const number = (n: number) => n.toLocaleString('en-US')
 export const cardLevelCap = (card: Card, data: Catalog) =>
-  card.rarity === 'UR' && card.stats.length > 1 ? 99 + data.limitGrowth[1].length : data.growth[card.pattern].length
+  card.rarity === 'UR' && card.stats.length > 1
+    ? 99 + (data.limitGrowth[1]?.length ?? 401)
+    : (data.growth[card.pattern]?.length ?? card.stats[card.stats.length - 1]?.[0] ?? 1)
 
 export function statsAt(card: Card, data: Catalog, lv: number, curve = 1) {
   if (!Number.isInteger(lv) || lv < 1 || lv > cardLevelCap(card, data)) return null
   // The first row of each limit table is the unmodified level 100.
-  const diff = lv > 100 ? data.limitGrowth[curve]?.[lv - 100] : data.growth[card.pattern][lv - 1]
+  const diff = lv > 100 ? data.limitGrowth[curve]?.[lv - 100] : data.growth[card.pattern]?.[lv - 1]
   if (!diff) return null
   return card.stats[card.stats.length - 1].slice(1).map((base, i) => base - diff[i])
 }
 
 export function skillAt(card: Card, data: Catalog, lv: number) {
-  return card.sid && Number.isInteger(lv) ? data.skillLevels[card.sid][lv - 1] ?? null : null
+  return card.sid && Number.isInteger(lv) ? data.skillLevels[card.sid]?.[lv - 1] ?? null : null
 }
 
 export function leaderText(card: Card, data: Catalog, lang: Language) {

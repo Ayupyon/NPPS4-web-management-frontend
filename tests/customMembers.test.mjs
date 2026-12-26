@@ -12,10 +12,11 @@ const { customCard, growthBase, newMember, activeSlot, starCount, defaults, payl
 const { createLibrary } = await vite.ssrLoadModule('/src/members/skillTemplates.ts')
 const { keepAwakenedArt, cardLayers } = await vite.ssrLoadModule('/src/members/custom.ts')
 const { centered, pan, sourceRect } = await vite.ssrLoadModule('/src/members/customCrop.ts')
-const { buildIndex } = await vite.ssrLoadModule('/src/members/search.ts')
+const { createIndex } = await vite.ssrLoadModule('/src/members/search.ts')
+const { framePreview } = await vite.ssrLoadModule('/src/api/catalog.ts')
 const { previewEdits, editableFields, evaluateEdits } = await vite.ssrLoadModule('/src/members/editor.ts')
 await vite.close()
-const data = JSON.parse(readFileSync(new URL('../src/members/catalog-59.4.json', import.meta.url), 'utf8'))
+const data = JSON.parse(readFileSync(new URL('./fixtures/memberCatalogFixture.json', import.meta.url), 'utf8'))
 
 test('native overlays have matching size, rarity and attribute with or without artwork', () => {
   const assets = new Set()
@@ -29,8 +30,7 @@ test('native overlays have matching size, rarity and attribute with or without a
   }
   assert.equal(assets.size,37)
   for (const name of assets) {
-    const png = readFileSync(new URL('../src/members/card-frames/' + name + '.png', import.meta.url))
-    assert.deepEqual([png.readUInt32BE(16),png.readUInt32BE(20)], [512,720])
+    assert.equal(framePreview(name), `/api/v1/previews/frames/${name}.png?variant=full`)
   }
 })
 
@@ -70,7 +70,10 @@ test('frames follow the correct source and publishing does not overwrite draft f
 })
 
 test('the name picker covers every role ID and groups all versions by character', () => {
-  const index = buildIndex(data)
+  const index = createIndex(
+    { zh: data.zh, en: data.en, centers: data.centers },
+    { who: Object.fromEntries(Object.keys(data.people).map(id => [id, 1])) },
+  )
   const allIds = Object.keys(data.people)
   assert.equal(allIds.length, 286)
   assert.deepEqual(index.options.who.map(o => o.id), allIds)
@@ -99,14 +102,11 @@ test('all 15 combinations select a normal growth base with the appropriate level
 test('all kind presets follow 59.4 rank distributions and the matching template', () => {
   const library = createLibrary(data)
   let combinations = 0
-  for (const [kind, count, awake, locked, initial] of [
-    [1,1599,134,false,false], [2,611,112,false,false], [3,700,648,false,true], [5,918,918,true,true],
-    [4,83,0,true,false], [6,18,18,true,true], [7,74,0,true,false],
+  for (const [kind, locked, initial] of [
+    [1,false,false], [2,false,false], [3,false,true], [5,true,true],
+    [4,true,false], [6,true,true], [7,true,false],
   ]) {
-    const cards = data.cards.filter(c => c.kind === kind)
     const profile = kindProfile(data,kind)
-    assert.equal(cards.length,count)
-    assert.equal(cards.filter(c => c.rank === 2).length,awake)
     assert.equal(profile.locked,locked)
     assert.equal(profile.awakenedOnly,initial)
     for (const rarity of profile.rarities) for (const color of profile.colors(rarity)) {

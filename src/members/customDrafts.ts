@@ -1,6 +1,6 @@
 import type { CustomMember } from './custom'
 
-export interface CustomDraft { member: CustomMember; ref: string; original?: string }
+export interface CustomDraft { member: CustomMember; revision?: number | null; original?: string }
 
 // Art can exceed the localStorage quota. Resolve only after the IndexedDB transaction commits.
 export function customDraft(id?: number, write?: CustomDraft | null): Promise<CustomDraft | undefined> {

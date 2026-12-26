@@ -16,12 +16,16 @@ const level = computed(() => {
   const rows = props.card.stats
   return custom.value == null ? rows[Math.min(preset.value, rows.length - 1)][0] : Math.min(custom.value, cap.value)
 })
-const stats = computed(() => props.rows?.[level.value - 1] ?? statsAt(props.card, props.data, level.value, curve.value)!)
+const stats = computed(() =>
+  props.rows?.[level.value - 1]
+  ?? statsAt(props.card, props.data, level.value, curve.value)
+  ?? props.card.stats.find(row => row[0] === level.value)?.slice(1)
+)
 const stage = computed(() => {
   const i = props.card.stats.findIndex(row => row[0] === level.value)
   return props.l.t(['初始', props.card.rank === 2 ? '觉醒' : '未觉醒满级', '觉醒满级'][i] || '')
 })
-const skillCap = computed(() => props.card.sid ? props.data.skillLevels[props.card.sid].length : 0)
+const skillCap = computed(() => props.card.sid ? props.data.skillLevels[props.card.sid]?.length ?? 0 : 0)
 const skillLv = computed(() => Math.min(skill.value, skillCap.value))
 const skillInfo = computed(() => {
   const { card: c, data, l: { t, tr } } = props
@@ -63,12 +67,12 @@ function setLevel(n: number, index?: number) {
       <div class="meters">
         <template v-for="(color, i) in colors.slice(0, 3)" :key="color">
           <span>{{ color }}</span>
-          <progress :class="color" class="progress" :value="stats[i+1]" :max="Math.max(1, ...stats.slice(1))"></progress>
-          <b>{{ stats[i+1] }}</b>
+          <progress :class="color" class="progress" :value="stats?.[i+1] ?? 0" :max="Math.max(1, ...(stats?.slice(1) ?? [1]))"></progress>
+          <b>{{ stats ? stats[i+1] : '—' }}</b>
         </template>
       </div>
       <p class="line muted">
-        HP <b>{{ stats[0] }}</b>
+        HP <b>{{ stats ? stats[0] : '—' }}</b>
         <span class="ml-auto">{{ stage }}</span>
         <select v-if="level > 100" id="limitCurve" v-model.number="curve" :aria-label="l.t('突破曲线')">
           <option v-for="(_, id) in data.limitGrowth" :key="id" :value="id">{{ l.t('突破曲线') }} {{ id }}</option>
@@ -78,7 +82,7 @@ function setLevel(n: number, index?: number) {
     </div>
   </section>
   <section id="skillBlock">
-    <template v-if="card.sid">
+    <template v-if="card.sid && skillCap">
       <LevelControl :key="card.id" :l="l" skill :presets="[1,8,16]" :max="skillCap" :value="skillLv" @change="skill = $event" />
       <div id="skillResult" aria-live="polite">
         <div class="line mt-2">
@@ -92,6 +96,13 @@ function setLevel(n: number, index?: number) {
           </template>
         </p>
       </div>
+    </template>
+    <template v-else-if="card.sid">
+      <div class="line">
+        <b :title="l.hint(data.zh.added.skills.includes(card.sid), card.skill)">{{ l.skill(card) }}</b>
+        <span class="ml-auto muted">ID {{ card.sid }}</span>
+      </div>
+      <p class="muted mt-1">{{ l.tr('无法加载原版技能等级表', '元の特技テーブルを読み込めません', 'Original skill table unavailable') }}</p>
     </template>
     <template v-else><b>{{ l.t('技能') }}</b><p class="muted mt-1">{{ l.t('无技能') }}</p></template>
   </section>

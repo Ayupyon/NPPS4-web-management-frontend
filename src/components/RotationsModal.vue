@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { requireRevision } from '../api/overlays'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { describeError, getRotations, updateRotations, difficultyCode, type RotationRow, type SpecialEntry } from '../api/songs'
 import { entryMatches } from '../rotationEntries'
@@ -20,7 +21,7 @@ import SpecialEntryPicker from './SpecialEntryPicker.vue'
 
 const emit = defineEmits<{
   (e: 'close'): void
-  (e: 'saved', payload: { commitSha: string }): void
+  (e: 'saved', payload: { revision: number }): void
 }>()
 
 interface Row extends RotationRow {
@@ -49,7 +50,6 @@ interface GroupView {
   visible: Item[]
 }
 
-const DEFAULT_COMMIT = 'chore(songs): update daily rotations'
 
 let seq = 0
 const rows = ref<Row[]>([])
@@ -66,7 +66,7 @@ const originalGroups = ref(new Map<number, string>())
 const alignedGameDays = new Map<number, number>()
 const reviewGameDay = ref<number | null>(null)
 const dateErrors = ref(new Map<number, string>())
-const baseSha = ref<string | null>(null)
+const editRevision = ref<number | null>(null)
 const loading = ref(true)
 const loadError = ref('')
 const saving = ref(false)
@@ -74,7 +74,6 @@ const saveError = ref('')
 const saveLines = ref<string[]>([])
 const warnings = ref<string[]>([])
 const stale = ref(false)
-const commitMessage = ref('')
 const search = ref('')
 const groupFilter = ref<number | 'all'>('all')
 const rawOpen = ref<Set<number>>(new Set())
@@ -236,7 +235,7 @@ async function load() {
     alignedGameDays.clear()
     reviewGameDay.value = null
     dateErrors.value.clear()
-    baseSha.value = r.base_commit_sha
+    editRevision.value = r.revision
     rawOpen.value = new Set()
   } catch (e) {
     loadError.value = describeError(e, '加载轮换配置失败').message
@@ -355,24 +354,23 @@ async function save() {
   try {
     const payload = draft.value
     const r = await updateRotations({
-      base_commit_sha: baseSha.value,
-      commit_message: commitMessage.value.trim() || DEFAULT_COMMIT,
+      expected_revision: requireRevision(editRevision.value),
       rotations: payload,
     })
     warnings.value = r.warnings
-    baseSha.value = r.commit_sha
+    editRevision.value = r.revision
     originalGroups.value = groupSnapshots(payload)
     for (const id of alignedGameDays.keys()) {
       if (!groupChanged(id)) alignedGameDays.delete(id)
     }
     reviewGameDay.value = null
-    emit('saved', { commitSha: r.commit_sha })
+    emit('saved', { revision: r.revision })
     if (!r.warnings.length) emit('close')
   } catch (e) {
-    const d = describeError(e, '保存失败')
+    const d = describeError(e, '保存失败', editRevision.value)
     saveError.value = d.message
     saveLines.value = d.lines
-    if (d.status === 409) stale.value = true
+    if (d.stale) stale.value = true
   } finally {
     saving.value = false
   }
@@ -510,7 +508,6 @@ onBeforeUnmount(() => {
           </ul>
 
           <div class="field mt-3">
-            <input v-model="commitMessage" class="input is-small" :placeholder="`提交说明（可选）：${DEFAULT_COMMIT}`" />
           </div>
           <div v-if="reviewGameDay !== null" class="notification is-warning is-light py-2 mt-2" role="alert">
             游戏日已切换至 {{ todayLabel }}，今日排期已刷新，草稿已保留。请核对徽标，可重新「设为今日出场」，或点击「确认并保存轮换」保存当前草稿。

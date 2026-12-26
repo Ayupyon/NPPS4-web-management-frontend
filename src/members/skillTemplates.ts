@@ -12,9 +12,18 @@ export function typeLabel(c: Card, l: MemberText) {
 export function createLibrary(data: Catalog) {
   // Only skills with a catalog reference have a known effect, trigger and cap.
   const skills = new Map<number, Card>()
-  for (const c of data.cards) {
-    if (c.sid && data.skillLevels[c.sid]?.length && !skills.has(c.sid)) skills.set(c.sid,c)
+  // Templates arrive lazily. Call refresh() after loading a reference card and its level table.
+  function refresh() {
+    if (data.baselines) {
+      for (const c of data.baselines.values()) {
+        if (c.sid && data.skillLevels[c.sid]?.length && !skills.has(c.sid)) skills.set(c.sid,c)
+      }
+    }
+    for (const c of data.cards) {
+      if (c.sid && data.skillLevels[c.sid]?.length && !skills.has(c.sid)) skills.set(c.sid,c)
+    }
   }
+  refresh()
   function allowed(card: Card, template: Card) {
     return canChoose(card) && (card.kind === 4 ? template.effect === 0 : template.effect > 0 && !!template.trigger)
   }
@@ -22,6 +31,7 @@ export function createLibrary(data: Catalog) {
     if (sid === (card.sid ?? 0)) return {card, data}
     if (!canChoose(card)) throw Error('Unsupported kind')
     if (!sid) return {card:{...card, sid:null, skill:'', effect:-1, trigger:0, skillCap:0},data}
+    if (!skills.has(sid)) refresh()
     const ref = skills.get(sid)
     if (!ref || !allowed(card,ref)) throw Error('Unknown skill template')
     // Keep the original name and scope. Borrow only the mechanical definition
@@ -49,21 +59,22 @@ export function createLibrary(data: Catalog) {
       ? JSON.stringify({unitId:card.id,changes,growth,skillTemplate}) : null
   }
 
-  function prepare(storage:Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>, card:Card, raw:string|null, sid:number, changes:Changes, growth:unknown, sync:boolean) {
-    const saved=decode(card,raw)
-    const edited=resolve(card,sid)
+  function prepare(storage:Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>, card:Card, raw:string|null, sid:number, changes:Changes, growth:unknown, sync:boolean, peerIds?: readonly number[]) {
+    const sourceCard=data.baselines?.get(card.id)??card
+    const saved=decode(sourceCard,raw)
+    const edited=resolve(sourceCard,sid)
     const typeChanged=saved.sid!==sid
     const sourceFields=editableFields(edited.card,edited.data)
     const fields=changedSkillFields(sourceFields,typeChanged?{}:saved.changes,changes)
-    const cards=sync?skillScope(card,data).cards:[card]
+    const cards=sync?skillScope(sourceCard,data,peerIds).cards:[sourceCard]
     const overwrites=new Set<number>()
     const replace=new Set<number>()
     const writes=cards.map(target=>{
       const key=draftKey(target.id)
       const before=storage.getItem(key)
-      if(target.id===card.id) {
+      if(target.id===sourceCard.id) {
         if(raw!==before)throw Error('Stale draft')
-        return {key,before,after:encode(card,sid,changes,growth)}
+        return {key,before,after:encode(sourceCard,sid,changes,growth)}
       }
       const old=decode(target,before)
       const merged={...old.changes}
@@ -98,5 +109,5 @@ export function createLibrary(data: Catalog) {
       }
     }}
   }
-  return {skills,allowed,resolve,decode,prepare,encode}
+  return {skills,allowed,resolve,decode,prepare,encode,refresh}
 }

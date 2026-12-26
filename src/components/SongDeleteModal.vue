@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { requireRevision } from '../api/overlays'
 import {
   deleteSong,
   describeError,
@@ -16,7 +17,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   (e: 'close'): void
-  (e: 'changed', payload: { kind: 'disabled' | 'deleted'; trackId: number; commitSha: string }): void
+  (e: 'changed', payload: { kind: 'disabled' | 'deleted'; trackId: number; revision: number }): void
 }>()
 
 const detail = ref<SongDetail | null>(null)
@@ -24,6 +25,7 @@ const loading = ref(true)
 const loadError = ref('')
 const busy = ref<'' | 'soft' | 'hard'>('')
 const actionError = ref('')
+const stale = ref(false)
 const alsoArchive = ref(false)
 const confirmText = ref('')
 
@@ -38,6 +40,7 @@ const confirmOk = computed(() => {
 async function load() {
   loading.value = true
   loadError.value = ''
+  stale.value = false
   try {
     detail.value = await getSongDetail(props.trackId)
   } catch (e) {
@@ -55,12 +58,13 @@ async function softDisable() {
     const r = await patchSongStatus(props.trackId, {
       enabled: false,
       archived: alsoArchive.value ? true : (detail.value?.track.archived ?? false),
-      base_commit_sha: detail.value?.base_commit_sha ?? undefined,
+      expected_revision: requireRevision(detail.value?.revision),
     })
-    emit('changed', { kind: 'disabled', trackId: props.trackId, commitSha: r.commit_sha })
+    emit('changed', { kind: 'disabled', trackId: props.trackId, revision: r.revision })
     emit('close')
   } catch (e) {
-    actionError.value = describeError(e, '下架失败').message
+    const result = describeError(e, '下架失败', detail.value?.revision)
+    actionError.value = result.message; stale.value = !!result.stale
   } finally {
     busy.value = ''
   }
@@ -71,11 +75,12 @@ async function hardDelete() {
   busy.value = 'hard'
   actionError.value = ''
   try {
-    const r = await deleteSong(props.trackId)
-    emit('changed', { kind: 'deleted', trackId: props.trackId, commitSha: r.commit_sha })
+    const r = await deleteSong(props.trackId, requireRevision(detail.value?.revision))
+    emit('changed', { kind: 'deleted', trackId: props.trackId, revision: r.revision })
     emit('close')
   } catch (e) {
-    actionError.value = describeError(e, '删除失败').message
+    const result = describeError(e, '删除失败', detail.value?.revision)
+    actionError.value = result.message; stale.value = !!result.stale
   } finally {
     busy.value = ''
   }
@@ -138,7 +143,7 @@ onMounted(load)
             </p>
           </template>
           <template v-else>
-            <p class="is-size-7 has-text-grey mb-2">将提交到 GitHub 删除整个曲目目录。请输入曲名或曲目 ID 以确认：</p>
+            <p class="is-size-7 has-text-grey mb-2">将删除本地覆盖中的曲目。请输入曲名或曲目 ID 以确认：</p>
             <input v-model="confirmText" class="input is-small mb-2" :placeholder="`输入「${detail?.track.name ?? name}」或 ${trackId}`" />
             <button class="button is-danger is-small" :class="{ 'is-loading': busy === 'hard' }" :disabled="!confirmOk || !!busy" @click="hardDelete">
               永久删除
@@ -147,6 +152,7 @@ onMounted(load)
         </div>
 
         <div v-if="actionError" class="notification is-danger is-light py-2 mt-3">{{ actionError }}</div>
+        <button v-if="stale" class="button is-small" @click="load">重新加载引用并复核</button>
       </section>
       <footer class="modal-card-foot">
         <button class="button is-light" @click="emit('close')">取消</button>

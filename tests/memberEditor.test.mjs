@@ -6,7 +6,7 @@ import {
   draftKey, editableFields, evaluateEdits, parseValue, previewEdits, readDraft, writeDraft,
 } from '../src/members/editor.ts'
 
-const data = JSON.parse(readFileSync(new URL('../src/members/catalog-59.4.json', import.meta.url), 'utf8'))
+const data = JSON.parse(readFileSync(new URL('./fixtures/memberCatalogFixture.json', import.meta.url), 'utf8'))
 const nico = data.cards.find(c => c.no === 127)
 const fields = editableFields(nico, data)
 const field = key => fields.find(f => f.key === key)

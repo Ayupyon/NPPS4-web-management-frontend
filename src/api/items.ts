@@ -1,4 +1,5 @@
 import { ApiError, buildQuery, request } from './client'
+import { requireRevision } from './overlays'
 import {
   assertSafeItemId,
   detectUnsafeJsonItemIds,
@@ -24,6 +25,7 @@ export interface ItemListQuery {
 }
 
 export interface ItemListResponse {
+  revision: number
   items: ItemSummary[]
   total: number
   page: number
@@ -33,25 +35,24 @@ export interface ItemListResponse {
 
 export interface ItemEditRequest {
   document: ItemDocument
-  base_commit_sha?: string | null
-  commit_message?: string
+  expected_revision: number
   asset_uploads?: Record<string, string>
   asset_deletes?: string[]
 }
 
 export interface ArchiveEditRequest {
   archived: boolean
-  base_commit_sha: string
+  expected_revision: number
 }
 
 export interface RestoreEditRequest {
-  base_commit_sha: string
+  expected_revision: number
 }
 
 export interface ItemMutationResult {
   kind: ItemKind
   item_id: number
-  commit_sha: string
+  revision: number
   document: ItemDocument | null
   deleted: boolean
 }
@@ -117,12 +118,12 @@ export function restoreItem(kind: ItemKind, itemId: number, body: RestoreEditReq
 export function deleteItem(
   kind: ItemKind,
   itemId: number,
-  opts: { force?: boolean; base_commit_sha?: string | null } = {},
+  opts: { force?: boolean; expected_revision: number },
 ): Promise<ItemMutationResult> {
   assertSafeItemId(itemId)
   const qs = buildQuery({
     force: opts.force ? 'true' : undefined,
-    base_commit_sha: opts.base_commit_sha ?? undefined,
+    expected_revision: requireRevision(opts.expected_revision),
   })
   return request<ItemMutationResult>(`/api/v1/items/${kind}/${itemId}${qs}`, {
     method: 'DELETE',

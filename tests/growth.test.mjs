@@ -5,7 +5,7 @@ import { cardLevelCap, statsAt } from '../src/members/catalog.ts'
 import { editableFields, previewEdits, readDraft, writeDraft } from '../src/members/editor.ts'
 import { applyRange, buildGrowth, cellEdits, defaultGrowth, restoreGrowth } from '../src/members/growth.ts'
 
-const data = JSON.parse(readFileSync(new URL('../src/members/catalog-59.4.json', import.meta.url), 'utf8'))
+const data = JSON.parse(readFileSync(new URL('./fixtures/memberCatalogFixture.json', import.meta.url), 'utf8'))
 const nico = data.cards.find(c => c.no === 127)
 const fresh = card => defaultGrowth(card.stats.map(r => r[0]), cardLevelCap(card, data))
 const rows = (card, curve = 1) => Array.from({ length: cardLevelCap(card, data) }, (_, i) => statsAt(card, data, i + 1, curve))

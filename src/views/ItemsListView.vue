@@ -2,7 +2,6 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import AppLayout from '../components/AppLayout.vue'
-import AssetsSyncBar from '../components/AssetsSyncBar.vue'
 import ItemCard from '../components/ItemCard.vue'
 import ItemDeleteModal from '../components/ItemDeleteModal.vue'
 import { describeError } from '../api/songs'
@@ -44,7 +43,6 @@ const total = ref(0)
 const loading = ref(false)
 const error = ref('')
 const notice = ref<{ kind: 'success' | 'danger'; text: string } | null>(null)
-const syncBar = ref<InstanceType<typeof AssetsSyncBar> | null>(null)
 const deleting = ref<ItemSummary | null>(null)
 const archivingIds = reactive(new Set<string>())
 let seq = 0
@@ -158,7 +156,6 @@ function goPage(p: number) {
 
 function showNotice(kind: 'success' | 'danger', text: string) {
   notice.value = { kind, text }
-  if (kind === 'success') syncBar.value?.notifyChanged()
 }
 
 function keyOf(it: ItemSummary): string {
@@ -170,33 +167,35 @@ async function toggleArchive(it: ItemSummary) {
   const k = keyOf(it)
   if (archivingIds.has(k)) return
   archivingIds.add(k)
+  let reviewedRevision: number | null = null
   try {
     const detail = await getItemDetail(it.kind, it.item_id)
-    if (!detail.base_commit_sha) {
-      showNotice('danger', `#${it.item_id} 归档失败：服务端未返回仓库提交基准（GitHub 写入可能未配置）。`)
+    reviewedRevision = detail.revision
+    if (detail.archived !== it.archived) {
+      showNotice('danger', `#${it.item_id} 状态已变化，请刷新列表后重新确认。`)
       return
     }
-    const nextArchived = !it.archived
+    const nextArchived = !detail.archived
     const r = await archiveItem(it.kind, it.item_id, {
       archived: nextArchived,
-      base_commit_sha: detail.base_commit_sha,
+      expected_revision: detail.revision,
     })
     it.archived = nextArchived
     showNotice(
       'success',
-      `#${it.item_id} 已${nextArchived ? '归档' : '取消归档'}，已提交到 GitHub（${r.commit_sha.slice(0, 8)}），稍后同步到服务器。`,
+      `#${it.item_id} 已${nextArchived ? '归档' : '取消归档'}，已保存为待应用变更（版本 ${r.revision}）。`,
     )
     if (filters.status !== 'all') void load()
   } catch (e) {
-    showNotice('danger', `#${it.item_id} 归档状态切换失败：${describeError(e).message}`)
+    showNotice('danger', `#${it.item_id} 归档状态切换失败：${describeError(e, '操作失败', reviewedRevision).message}`)
   } finally {
     archivingIds.delete(k)
   }
 }
 
-function onModalChanged(p: { action: 'archived' | 'unarchived' | 'deleted'; itemId: number; commitSha: string }) {
+function onModalChanged(p: { action: 'archived' | 'unarchived' | 'deleted'; itemId: number; revision: number }) {
   const label = p.action === 'deleted' ? '永久删除' : p.action === 'archived' ? '归档' : '取消归档'
-  showNotice('success', `#${p.itemId} 已${label}，已提交到 GitHub（${p.commitSha.slice(0, 8)}）。`)
+  showNotice('success', `#${p.itemId} 已${label}，已保存为待应用变更（版本 ${p.revision}）。`)
   void load()
 }
 
@@ -208,7 +207,6 @@ onBeforeUnmount(() => {
 
 <template>
   <AppLayout>
-    <AssetsSyncBar ref="syncBar" />
 
     <div v-if="notice" class="notification py-2" :class="notice.kind === 'success' ? 'is-success is-light' : 'is-danger is-light'">
       <button type="button" class="delete" aria-label="关闭提示" @click="notice = null"></button>{{ notice.text }}

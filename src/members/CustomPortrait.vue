@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { framePreview } from '../api/catalog'
 import { cardLayers } from './custom'
 import { pan, type Crop, type Frame } from './customCrop'
 
@@ -19,9 +20,8 @@ const framing = computed(() => {
 })
 
 // The native 512 × 720 layers share one origin. Only the artwork is movable.
-const layers = import.meta.glob<string>('./card-frames/*.png', { eager: true, query: '?url', import: 'default' })
 const overlay = computed(() => cardLayers(props.rarity, props.color, props.awake)
-  .map(n => 'url("' + layers['./card-frames/' + n + '.png'] + '")').join(','))
+  .map(n => `url("${framePreview(n)}")`).join(','))
 
 const drag = ref<{ id: number; x: number; y: number }>()
 watch(() => props.src, () => { failed.value = false; drag.value = undefined })

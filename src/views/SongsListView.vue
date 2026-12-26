@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import AppLayout from '../components/AppLayout.vue'
-import AssetsSyncBar from '../components/AssetsSyncBar.vue'
+import { requireRevision } from '../api/overlays'
 import RotationsModal from '../components/RotationsModal.vue'
 import SongDeleteModal from '../components/SongDeleteModal.vue'
 import {
@@ -50,10 +50,10 @@ const filters = reactive<Filters>(restore())
 const keyword = ref(filters.q)
 const items = ref<SongListItem[]>([])
 const total = ref(0)
+const revision = ref<number | null>(null)
 const loading = ref(false)
 const error = ref('')
 const notice = ref<{ kind: 'success' | 'danger'; text: string } | null>(null)
-const syncBar = ref<InstanceType<typeof AssetsSyncBar> | null>(null)
 const showRotations = ref(false)
 const deleting = ref<SongListItem | null>(null)
 const togglingIds = reactive(new Set<number>())
@@ -96,6 +96,7 @@ async function load() {
   try {
     const r = await listSongs(buildQuery())
     if (my !== seq) return
+    revision.value = requireRevision(r.revision)
     items.value = r.items
     total.value = r.total
     error.value = ''
@@ -155,7 +156,6 @@ function goPage(p: number) {
 
 function showNotice(kind: 'success' | 'danger', text: string) {
   notice.value = { kind, text }
-  if (kind === 'success') syncBar.value?.notifyChanged()
 }
 
 async function toggleEnabled(it: SongListItem) {
@@ -163,24 +163,24 @@ async function toggleEnabled(it: SongListItem) {
   togglingIds.add(it.live_track_id)
   const next = !it.enabled
   try {
-    const r = await patchSongStatus(it.live_track_id, { enabled: next, archived: next ? false : it.archived })
+    const r = await patchSongStatus(it.live_track_id, { enabled: next, archived: next ? false : it.archived, expected_revision: requireRevision(revision.value) })
     it.enabled = r.enabled
     it.archived = r.archived
-    showNotice('success', `#${it.live_track_id} 已${r.enabled ? '启用' : '禁用'}，已提交到 GitHub（${r.commit_sha.slice(0, 8)}），稍后同步到服务器。`)
-    if (filters.status !== 'all') void load()
+    showNotice('success', `#${it.live_track_id} 已${r.enabled ? '启用' : '禁用'}，已保存为待应用变更（版本 ${r.revision}）。`)
+    void load()
   } catch (e) {
-    showNotice('danger', `#${it.live_track_id} 状态切换失败：${describeError(e).message}`)
+    showNotice('danger', `#${it.live_track_id} 状态切换失败：${describeError(e, '操作失败', revision.value).message}`)
   } finally {
     togglingIds.delete(it.live_track_id)
   }
 }
 
-function onDeleteChanged(p: { kind: 'disabled' | 'deleted'; trackId: number; commitSha: string }) {
-  showNotice('success', `#${p.trackId} 已${p.kind === 'deleted' ? '永久删除' : '软下架'}，已提交到 GitHub（${p.commitSha.slice(0, 8)}）。`)
+function onDeleteChanged(p: { kind: 'disabled' | 'deleted'; trackId: number; revision: number }) {
+  showNotice('success', `#${p.trackId} 已${p.kind === 'deleted' ? '永久删除' : '软下架'}，已保存为待应用变更（版本 ${p.revision}）。`)
   void load()
 }
-function onRotationsSaved(p: { commitSha: string }) {
-  showNotice('success', `日替曲目轮换已保存并提交到 GitHub（${p.commitSha.slice(0, 8)}）。`)
+function onRotationsSaved(p: { revision: number }) {
+  showNotice('success', `日替曲目轮换已保存为待应用变更（版本 ${p.revision}）。`)
 }
 
 function sortedDiffs(it: SongListItem) {
@@ -207,7 +207,6 @@ onBeforeUnmount(() => {
 
 <template>
   <AppLayout>
-    <AssetsSyncBar ref="syncBar" />
 
     <div v-if="notice" class="notification py-2" :class="notice.kind === 'success' ? 'is-success is-light' : 'is-danger is-light'">
       <button class="delete" @click="notice = null"></button>{{ notice.text }}

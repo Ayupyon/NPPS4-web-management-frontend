@@ -1,19 +1,60 @@
 <script setup lang="ts">
-import { computed, onMounted } from 'vue'
+import { computed, onMounted, ref, shallowRef } from 'vue'
 import { useRoute } from 'vue-router'
-import { languages, type Language } from '../members/catalog'
+import { ApiError } from '../api/client'
+import { readOverrideSnapshot, type OverrideReadSnapshot } from '../api/members'
+import { languages, type Card, type Language } from '../members/catalog'
+import { draftKey } from '../members/editor'
+import { ensureGrowthBase, loadDetail, loadPeerDetails } from '../members/loaders'
 import type { MemberIndex } from '../members/search'
 import MemberEditor from '../members/MemberEditor.vue'
 import CustomMemberEditor from '../members/CustomMemberEditor.vue'
 
+// Native placeholder 3989 is never editable. Its catalog correction stays as built.
+const PLACEHOLDER = 3989
 const props = defineProps<{ index: MemberIndex }>()
 const language = defineModel<Language>('language', { required: true })
 const route = useRoute()
 const custom = route.name === 'custom-new' || route.name === 'custom-edit'
 const customId = route.params.customId ? Number(route.params.customId) : undefined
-const card = props.index.byId.get(Number(route.params.unitId))
+const unitId = Number(route.params.unitId)
+const blocked = !custom && unitId === PLACEHOLDER
 const l = computed(() => props.index.texts[languages.indexOf(language.value)])
-onMounted(() => window.scrollTo(0, 0))
+const phase = ref<'loading' | 'ready' | 'missing' | 'error'>(blocked ? 'ready' : 'loading')
+const card = shallowRef<Card>()
+const initialSnapshot = shallowRef<OverrideReadSnapshot>()
+// Edits are recorded against the baseline, not against an already deployed edit.
+async function hydrate() {
+  if (blocked) return
+  phase.value = 'loading'
+  try {
+    if (custom) {
+      await ensureGrowthBase(props.index, 1, 'UR', 'Smile')
+      phase.value = 'ready'
+      return
+    }
+    const [detail, snapshot] = await Promise.all([
+      loadDetail(props.index, unitId),
+      readOverrideSnapshot(unitId),
+    ])
+    const baseline = detail.original?.card ?? detail.card
+    if (!props.index.data.growth[baseline.pattern]?.length
+      || (baseline.sid && !props.index.data.skillLevels[baseline.sid]?.length)) {
+      throw new Error('Missing baseline tables')
+    }
+    await loadPeerDetails(props.index, [unitId, ...snapshot.original_peer_ids], {
+      storage: typeof localStorage !== 'undefined' ? localStorage : undefined,
+      draftKey,
+      extraSids: snapshot.record?.skillTemplate?.sid ? [snapshot.record.skillTemplate.sid] : [],
+    })
+    initialSnapshot.value = snapshot
+    card.value = baseline
+    phase.value = 'ready'
+  } catch (error) {
+    phase.value = error instanceof ApiError && error.status === 404 ? 'missing' : 'error'
+  }
+}
+onMounted(() => { window.scrollTo(0, 0); void hydrate() })
 </script>
 
 <template>
@@ -28,9 +69,17 @@ onMounted(() => window.scrollTo(0, 0))
         </select>
       </div>
     </header>
-    <CustomMemberEditor v-if="custom" :identity="customId" :index="index" :l="l" />
-    <MemberEditor v-else-if="card" :card="card" :data="index.data" :l="l" />
-    <p v-else class="panel-card" role="alert">{{ l.t('此编号没有对应卡片') }}</p>
+    <CustomMemberEditor v-if="custom && phase === 'ready'" :identity="customId" :index="index" :l="l" />
+    <p v-else-if="blocked" class="panel-card" role="alert">
+      {{ l.tr('原生占位卡 3989 不可编辑。','ネイティブのプレースホルダ 3989 は編集できません。','Native placeholder 3989 cannot be edited.') }}
+    </p>
+    <progress v-else-if="phase === 'loading'" class="progress is-primary is-small" :aria-label="l.t('正在加载')" />
+    <MemberEditor v-else-if="phase === 'ready' && card" :card="card" :data="index.data" :l="l" :index="index"
+      :initial-snapshot="initialSnapshot" />
+    <p v-else class="panel-card" role="alert">
+      {{ l.t(phase === 'missing' ? '此编号没有对应卡片' : '卡片详情未能加载') }}
+      <button v-if="phase === 'error'" class="button is-small" @click="hydrate">{{ l.t('重新加载') }}</button>
+    </p>
   </div>
 </template>
 

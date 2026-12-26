@@ -2,21 +2,121 @@ import { actions, differences, phase } from './publication.js'
 import { imageChanges, matchesRevision, resolveRewards, restoreEvent, sharedEvent } from './configuration.js'
 
 // The Vue route owns the authenticated session, catalogs and slotted member workspace.
-export function mountEditor(root, snapshot, catalog, activeItems, rewardDownloads, api, cover, showMembers) {
-let {base_commit_sha:head, document:shared}=snapshot
-const {target:destination, jpRewards, prizes}=snapshot
-const targetLabel=destination.repo+' / '+destination.branch+' / '+destination.path
-const dailyTracks=new Set(snapshot.tracks.filter(t=>t.daily).map(t=>t.live_track_id))
+export function mountEditor(root, snapshot, memberService, rewardDownloads, api, cover, showMembers) {
+let {revision:head, document:shared}=snapshot
+const targetLabel='本地覆盖'
+const validRevision=value=>Number.isSafeInteger(value)&&value>=0
+const templateRevisions=Object.create(null)
+let ruleRevision=head
+let templateCatalogRevision=head,ruleBaseSnapshot=null,ruleNeedsReview=false,ruleLoadSeq=0
+const dailyTracks=new Set()
 const trackImages=Object.create(null)
-const tracks=snapshot.tracks.map(t=>{
- const path=t.charts.find(c=>c.live_icon_asset)?.live_icon_asset
+let tracks=[]
+const byTrack=new Map()
+const settings=new Map()
+function buildTrackRow(t){
+ if(t.daily)dailyTracks.add(t.live_track_id)
+ const path=t.charts.find(c=>c.live_icon_asset)?.live_icon_asset||t.cover_asset
  if(path)trackImages[path]=cover(path)
  const charts=t.charts.map(c=>[c.live_setting_id,c.difficulty,c.stage_level,c.attribute_icon_id,c.s_rank_combo,c.swing_flag,c.ac_flag])
- return [t.live_track_id,t.name,t.name_en||'',Math.round(t.live_time||0),path,charts,t.member_category||0]
-})
-const iconPaths=Object.fromEntries(catalog.cards.map(c=>[c.id,c.icon]))
-const cardRows=catalog.cards.map(c=>[c.id,c.no,c.who,catalog.zh.people[c.who]||c.name,catalog.zh.titles[c.id]||c.title,
- c.rarity,c.color,c.team,c.name,c.title,c.sub,c.kind]).sort((a,b)=>b[1]-a[1])
+ const detailed=t.detailed!==false
+ return [t.live_track_id,t.name,t.name_en||'',Math.round(t.live_time||0),path||'',charts,t.member_category||0,detailed]
+}
+function registerTrackRow(row){
+ byTrack.set(row[0],row)
+ if(row[7])for(const c of row[5])if(c[0])settings.set(c[0],{t:row,c})
+}
+function syncTracks(list){
+ dailyTracks.clear()
+ byTrack.clear()
+ settings.clear()
+ tracks=list.map(t=>{
+  const row=buildTrackRow(t)
+  registerTrackRow(row)
+  return row
+ })
+}
+function mergeTrackDetail(t){
+ const existing=byTrack.get(t.live_track_id)
+ const row=buildTrackRow({...t,cover_asset:t.cover_asset||existing?.[4],daily:t.daily||dailyTracks.has(t.live_track_id),detailed:true})
+ if(existing){
+  for(const c of existing[5])if(c[0])settings.delete(c[0])
+  const pos=tracks.indexOf(existing)
+  if(pos>=0)tracks[pos]=row
+ }else tracks.push(row)
+ registerTrackRow(row)
+ return row
+}
+if(Array.isArray(snapshot.tracks))syncTracks(snapshot.tracks)
+let tracksLoaded=Array.isArray(snapshot.tracks),tracksPromise=null,trackListFailed=false
+const trackDetailPromises=new Map(),trackDetailFailed=new Set()
+async function ensureTracks(){
+ if(tracksLoaded)return
+ if(!tracksPromise)tracksPromise=api.loadTracks().then(list=>{syncTracks(list);tracksLoaded=true;trackListFailed=false})
+  .catch(error=>{trackListFailed=true;throw error}).finally(()=>{tracksPromise=null})
+ await tracksPromise
+}
+async function ensureTrackDetails(ids){
+ if(!api.loadTrackDetail)return
+ const targets=[...new Set(ids)].filter(id=>Number.isInteger(id)&&id>0&&!trackDetailFailed.has(id)&&!byTrack.get(id)?.[7])
+ if(!targets.length)return
+ const concurrency=8
+ for(let i=0;i<targets.length;i+=concurrency){
+  await Promise.all(targets.slice(i,i+concurrency).map(async id=>{
+   let pending=trackDetailPromises.get(id)
+   if(!pending){
+    pending=api.loadTrackDetail(id,dailyTracks.has(id))
+     .then(detail=>{trackDetailFailed.delete(id);return mergeTrackDetail(detail)})
+     .catch(()=>{trackDetailFailed.add(id)})
+     .finally(()=>{trackDetailPromises.delete(id)})
+    trackDetailPromises.set(id,pending)
+   }
+   await pending
+  }))
+ }
+}
+async function ensureSongRefs(d){
+ await ensureTracks()
+ if(!d)return
+ const trackIds=[],settingIds=[]
+ for(const item of [...(d.songs||[]),...(d.tokenCandidates||[])]){
+  if(typeof item==='number')trackIds.push(item)
+  else if(Array.isArray(item)){
+   if(typeof item[1]==='string'&&/^t\d+$/.test(item[1]))trackIds.push(+item[1].slice(1))
+   else if(typeof item[1]==='number'&&!settings.has(item[1]))settingIds.push(item[1])
+  }else if(typeof item==='string'&&/^chart:\d+$/.test(item)){
+   const sid=+item.slice(6)
+   if(!settings.has(sid))settingIds.push(sid)
+  }
+ }
+ if(trackIds.length)await ensureTrackDetails(trackIds)
+ if(!settingIds.length||!api.loadTrackDetail)return
+ const unresolved=()=>settingIds.some(id=>!settings.has(id))
+ if(!unresolved())return
+ const candidates=tracks.filter(t=>!t[7]&&!trackDetailFailed.has(t[0])).map(t=>t[0])
+ for(let i=0;i<candidates.length&&unresolved();i+=8){
+  await ensureTrackDetails(candidates.slice(i,i+8))
+ }
+}
+const cardCache=new Map()
+function toTuple(c){
+ return [c.id,c.no,c.who,c.zhName||c.name,c.zhTitle||c.title||'',c.rarity,c.color,c.team,c.name,c.title||'',c.sub||'',c.kind,c]
+}
+function getCachedCard(id){
+ if(cardCache.has(id))return cardCache.get(id)
+ const c=memberService.getCard(id)
+ if(!c)return undefined
+ const tuple=toTuple(c)
+ cardCache.set(id,tuple)
+ return tuple
+}
+async function ensureCards(ids){
+ const missing=[...new Set(ids)].filter(id=>Number.isInteger(id)&&id>0&&!getCachedCard(id))
+ if(!missing.length)return
+ const loaded=await memberService.ensureCards(missing)
+ for(const c of loaded)cardCache.set(c.id,toTuple(c))
+}
+const jpRewards=snapshot.jpRewards||{}, prizes=snapshot.prizes||[]
 
 const kinds=[
  ['marathon','Token Collection','#7155dd','M9 18V5l12-3v13M9 9l12-3M9 18a3.5 3 0 1 1-7 0 3.5 3 0 1 1 7 0M21 15a3.5 3 0 1 1-7 0 3.5 3 0 1 1 7 0'],
@@ -55,7 +155,18 @@ function itemMap(list){
  }
  return map
 }
-let itemCatalog=itemMap(activeItems),itemSource='已同步',itemFeedback='',itemBusy=false,itemPick=null
+let itemCatalog=new Map(),itemSource='未加载',itemFeedback='',itemBusy=false,itemPick=null,itemsLoaded=false,itemsPromise=null
+async function ensureItems(force=false){
+ if(itemsLoaded&&!force)return
+ if(!itemsPromise||force){
+  itemsPromise=api.loadItems().then(list=>{
+   itemCatalog=itemMap(list)
+   itemSource='已同步'
+   itemsLoaded=true
+  }).finally(()=>{itemsPromise=null})
+ }
+ await itemsPromise
+}
 const itemLabel=(item,key=itemKey(item.kind,item.item_id))=>legacyName[key]||item.name||item.name_en||'未命名道具'
 function itemText(key){
  const item=itemCatalog.get(key)
@@ -152,6 +263,7 @@ async function refreshItems(){
  try{
   itemCatalog=itemMap(await api.loadItems())
   itemSource='已同步'
+  itemsLoaded=true
  }catch(e){
   itemFeedback=e.message||'更新失败，沿用原目录'
 
@@ -166,7 +278,7 @@ const row=(g,a,b,p,n)=>[g,String(a),String(b),canonicalPrize(p),String(n)]
 const defaults=k=>({k,...(k===1?{song_pool_mode:'phased'}:{}),team:1,art:[null,null],name:'',focus:[],songs:[],multi:true,files:{},rows:[],times:['2027-01-02T16:00','2027-01-09T15:00','2027-01-09T15:10','2027-01-16T15:00']})
 let data=defaults(0),step=0,draft=null,rev=0,finished=false,msg='',pending=null
 const same=()=>eventId===draftEventId&&JSON.stringify(data)===JSON.stringify(draft)
-const stateText=()=>finished?'活动配置已提交':rev?'草稿 v'+rev+(!same()?' · 有未保存的修改':draftMessage.startsWith('本机存储不可用')?' · 仅当前页面':draftMessage==='正在保存…'?' · 正在保存…':' · 已保存'):'尚未保存'
+const stateText=()=>finished?'活动配置已保存为待应用变更':rev?'草稿 v'+rev+(!same()?' · 有未保存的修改':draftMessage.startsWith('本机存储不可用')?' · 仅当前页面':draftMessage==='正在保存…'?' · 正在保存…':' · 已保存'):'尚未保存'
 
 function store(){
  if(draftMessage==='已保存到本机'&&!same()){draftMessage='';updateSaveLabel()}
@@ -176,16 +288,20 @@ const available=(k=data.k)=>[[0,1,2],[0,1,3],[0,1,2],[0,1,2,4],[0,1],[0,1,2,5]][
 const isRank=g=>[1,2,3].includes(g)
 // The member catalog uses team names. Song tracks use member_category.
 const teamNames=['其他',"μ's",'Aqours','虹ヶ咲','Liella!']
+function eventTeam(d=data){
+ if(d?.team===1||d?.team===2)return d.team
+ const teams=[...(d?.focus||[]).map(id=>teamNames.indexOf(index.get(id)?.[7])),
+  ...[...(d?.songs||[]),...(d?.tokenCandidates||[])].map(item=>songRef(d,item)?.[6])]
+ return teams.includes(2)&&!teams.includes(1)?2:1
+}
 function ensureTeam(d){
  if(!d||d.team===1||d.team===2)return
- const teams=[...(d.focus||[]).map(id=>teamNames.indexOf(index.get(id)?.[7])),
-  ...(d.songs||[]).map(item=>songRef(d,item)?.[6])]
- d.team=teams.includes(2)&&!teams.includes(1)?2:1
+ d.team=eventTeam(d)
 }
 function teamField(){
  const selected=data.focus.length||data.songs.length
  return `<div class="activityTeam">
- <b>活动团体</b><div class="modes" role="group" aria-label="活动团体">${[1,2].map(n=>`<button type="button" class="cursor-interaction" data-act="team-${n}" aria-pressed="${data.team===n}">${teamNames[n]}</button>`).join('')}</div>
+ <b>活动团体</b><div class="modes" role="group" aria-label="活动团体">${[1,2].map(n=>`<button type="button" class="cursor-interaction" data-act="team-${n}" aria-pressed="${eventTeam()===n}">${teamNames[n]}</button>`).join('')}</div>
  <small>${selected?'切换团体会更新默认筛选，已选社员和曲目会保留。':'选卡和选曲时默认筛选该团体，可手动切换。'}</small>
  </div>`
 }
@@ -204,8 +320,8 @@ function types(){
  return `${teamField()}<div class="playTypes" role="group" aria-label="活动类型">${kinds.map(([,en,color,path],i)=>`<button type="button" class="type cursor-interaction" data-act="kind${i}" aria-pressed="${i===k}"><span class="symbol" style="--tone:light-dark(${color},color-mix(in srgb,${color},white 40%))">${ico(path)}</span><strong>${en}</strong><span class="radio"></span></button>`).join('')}</div>
  ${pending!==null?`<div class="box" role="alert">切换至 ${kinds[pending][1]} 将清空${data.tokenCandidates?.length?'旧草稿候选曲目、':data.songs.length?'已选曲目及其分组、':''}不适用的奖励类别，其余配置保留。<div class="flex">${btn('cancel','取消','link')}${btn('switch','确认切换')}</div></div>`:''}`
 }
-const index=new Map(cardRows.map(c=>[c[0],c]))
-const labelCard=id=>{const c=index.get(id);return c?'No.'+c[1]+' '+c[3]+' · ID '+id:'失效卡片 ID '+id}
+const index={has:id=>!!getCachedCard(id),get:id=>getCachedCard(id)}
+const labelCard=id=>{const c=index.get(id);return c?'No.'+c[1]+' '+c[3]+' · ID '+id:'卡片 ID '+id}
 const prizeText=p=>isItem(p)?itemText(p):typeof p==='string'&&p.startsWith('u')?labelCard(+p.slice(1)):prizes[p]
 const rosterIssue=(ids,multi)=>{
  if(data.noFocus)return ids.length?'请先移除焦点卡':''
@@ -232,6 +348,7 @@ function lineup(){
   ${checkRef(data.focus)?`<small class="error">${esc(checkRef(data.focus))}</small>`:''}`
 }
 function toggleCard(id){
+ if(id===3989){msg='原生占位卡 3989 不可选为活动卡';return}
  const ids=data.focus
  if(ids.includes(id)){data.focus=ids.filter(x=>x!==id);return}
  if(!index.has(id))return
@@ -246,21 +363,35 @@ library.id='library';library.hidden=true
 root.append(before,library,after)
 library.append(document.createElement('slot'))
 function pickView(){return awards()}
+let slotPickTarget=null
 function syncDirectory(preview){
- showMembers([...data.focus],teamNames[data.team],preview)
+ if(policyReview&&slotPickTarget){
+  const [label,rarity]=bonusSlots[slotPickTarget]
+  const currentId=policyReview.assign[slotPickTarget]
+  void showMembers(currentId?[currentId]:[],teamNames[eventTeam()],preview,rarity,label)
+  return
+ }
+ void showMembers([...data.focus],teamNames[eventTeam()],preview)
 }
-function clearDirectory(){showMembers(null)}
+function clearDirectory(){slotPickTarget=null;void showMembers(null)}
 function pick(id){
- if(root.inert||library.hidden||step!==3||screenMode!=='deploy')return
+ if(root.inert||library.hidden||screenMode!=='deploy')return
+ if(policyReview&&slotPickTarget){
+  if(id===3989){msg='原生占位卡 3989 不可选为活动卡';render();return}
+  const c=index.get(id),[,rarity]=bonusSlots[slotPickTarget]
+  if(!c||c[5]!==rarity){msg='请选择 '+rarity+' 稀有度卡片';render();return}
+  if(data.focus.includes(id)){msg='附加奖励卡不能与焦点卡重复';render();return}
+  policyReview.assign[slotPickTarget]=id
+  slotPickTarget=null
+  msg='';info='';clearDirectory();render();store();return
+ }
  msg='';info='';toggleCard(id);render();store()
 }
 
 const levels=['全部难度','Easy','Normal','Hard','Expert','Tech','Master']
 const attrs=['全部属性','Smile','Pure','Cool']
-const settings=new Map(tracks.flatMap(t=>t[5].map(c=>[c[0],{t,c}])))
 const poolNames=['活动曲','匹配曲池','串烧曲池','协力曲池','挑战曲池','地点曲目']
 // Shared pools store live_track_id once. Other event types still use [placement, live_setting_id].
-const byTrack=new Map(tracks.map(t=>[t[0],t]))
 const wholeSong=(d=data)=>[0,2,3,4].includes(d.k)
 const tokenModes=[
  {label:'EASY',level:1},{label:'NORMAL',level:2},{label:'HARD',level:3},
@@ -282,12 +413,13 @@ function selectTokenTrack(id){
  delete data.tokenCandidates
  if(id==null)music.only=false
 }
+const songReferencePending=()=>trackListFailed||trackDetailFailed.size>0||!tracksLoaded||trackDetailPromises.size>0
 function tokenHints(){
  const old=data.tokenCandidates
  if(old?.length){
   const items=old.map(id=>{
    const t=byTrack.get(id)
-   return t?`<option value="${t[0]}">#${t[0]} · ${esc(t[1])}</option>`:`<option disabled>已失效 · ${esc(id)}</option>`
+   return t?`<option value="${t[0]}">#${t[0]} · ${esc(t[1])}</option>`:`<option disabled>${songReferencePending()?'待加载':'已失效'} · ${esc(id)}</option>`
   }).join('')
   return `<div class="poolNote tokenPick"><label for="token-legacy">旧草稿有 ${old.length} 首活动曲，请选一首</label><select id="token-legacy" data-song="legacy"><option value="">从旧草稿中选择</option>${items}</select></div>`
  }
@@ -302,14 +434,47 @@ function normalizeSongs(d){
  if(d.k===1&&d.song_pool_mode!=='merged')d.song_pool_mode='phased'
  if(!wholeSong(d))return
  // Preserve unresolved legacy IDs for review instead of turning them into track IDs.
- d.songs=[...new Set(d.songs.map(item=>{
+ const trackId=item=>{
+  if(typeof item==='string'&&/^chart:\d+$/.test(item))return settings.get(+item.slice(6))?.t[0]??item
   if(!Array.isArray(item))return item
   const id=item[1]
   if(typeof id==='string'&&/^t\d+$/.test(id))return Number(id.slice(1))
   return settings.get(id)?.t[0]??'chart:'+id
- }))]
+ }
+ d.songs=[...new Set(d.songs.map(trackId))]
+ if(Array.isArray(d.tokenCandidates))d.tokenCandidates=[...new Set(d.tokenCandidates.map(trackId))]
  // Old multi-song drafts are suggestions only. Never silently choose a song for the operator.
- if(d.k===0&&d.songs.length>1){d.tokenCandidates=d.songs;d.songs=[]}
+ if(d.k===0&&d.songs.length>1&&!d.songs.some(item=>typeof item==='string'&&/^chart:\d+$/.test(item))){d.tokenCandidates=d.songs;d.songs=[]}
+}
+async function hydrateSongState(event){
+ const current=data,previousTeam=eventTeam(data)
+ try{await ensureSongRefs(event)}catch{/* A failed catalog request can be retried without discarding the draft. */}
+ reconcileSongState(current,previousTeam)
+}
+function teamReferencesReady(event){
+ return !!event&&tracksLoaded&&(event.focus||[]).every(id=>index.has(id))&&
+  [...(event.songs||[]),...(event.tokenCandidates||[])].every(item=>!!songRef(event,item))
+}
+function reconcileSongState(current,previousTeam){
+ normalizeSongs(data)
+ normalizeSongs(draft)
+ if(teamReferencesReady(draft))ensureTeam(draft)
+ const updateFilter=data===current&&data.team!==1&&data.team!==2&&music.team===String(previousTeam)
+ if(teamReferencesReady(data))ensureTeam(data)
+ if(updateFilter&&(data.team===1||data.team===2))music.team=String(data.team)
+}
+function songLoadNotice(){
+ if(!trackListFailed&&!trackDetailFailed.size)return ''
+ const message=trackListFailed?'曲目列表加载失败':'部分谱面信息加载失败'
+ return `<div class="box error" role="alert">${message}，已保留选曲。${btn('retry-songs','重试','link')}</div>`
+}
+async function retrySongs(){
+ trackListFailed=false
+ trackDetailFailed.clear()
+ const pending=hydrateSongState(data)
+ render()
+ await pending
+ render()
 }
 // Existing grouped drafts can still refer to individual charts. New picks refer to a whole track.
 function songRef(d,item){
@@ -321,7 +486,7 @@ const dailyOnly=t=>data.k===1&&dailyTracks.has(t[0])
 const smRoute=t=>dailyTracks.has(t[0])?'日替 · 仅 Technical':''
 const smRegular=c=>!c[5]&&!c[6]&&c[1]>=1&&c[1]<=4
 const smFixedChart=t=>t[5].find(c=>c[1]===4&&smRegular(c))
-const smUnavailable=t=>dailyTracks.has(t[0])?(!smFixedChart(t)?'日替曲缺少可用的 Technical 来源谱面':''):(!t[5].some(smRegular)?'没有适用于 Score Match 的谱面':'')
+const smUnavailable=t=>!t[7]?(trackDetailFailed.has(t[0])?'谱面信息加载失败，请重试':'正在加载谱面信息…'):dailyTracks.has(t[0])?(!smFixedChart(t)?'日替曲缺少可用的 Technical 来源谱面':''):(!t[5].some(smRegular)?'没有适用于 Score Match 的谱面':'')
 const smPhases={'0':'第一阶段','1':'第二阶段',merged:'统一阶段'}
 const mergedSM=(d=data)=>d.k===1&&d.song_pool_mode==='merged'
 // Keep the original phase on each selection so switching to merged and back is reversible.
@@ -361,7 +526,7 @@ function scoreHints(){
 }
 const trackCount=()=>new Set(data.songs.map(item=>songRef(data,item)?.[0]).filter(id=>id!=null)).size
 const songCount=()=>'已选 '+trackCount()+' 首'
-const initMusic=()=>({q:'',team:String(data.team),attr:'0',page:0,size:'16',only:false,phase:'0',place:'',daily:false})
+const initMusic=()=>({q:'',team:String(eventTeam()),attr:'0',page:0,size:'16',only:false,phase:'0',place:'',daily:false})
 let music=initMusic()
 function placement(){
  if(data.k===1)return mergedSM()?'0':music.phase
@@ -397,7 +562,8 @@ function songIssue(){
  if(!data.songs.length)return '请至少勾选一首曲目'
  for(const entry of data.songs){
   const t=songRef(data,entry)
-  if(!t)return '有曲目已失效，请取消后重选'
+  if(!t)return trackListFailed||trackDetailFailed.size?'曲目资料加载失败，请重试':!tracksLoaded||trackDetailPromises.size?'曲目资料正在加载':'有曲目已失效，请取消后重选'
+  if(!t[7]&&api.loadTrackDetail)return '「'+t[1]+'」'+(trackDetailFailed.has(t[0])?'谱面信息加载失败，请重试':'正在加载谱面信息')
   if(data.k===1&&smUnavailable(t))return '「'+t[1]+'」'+smUnavailable(t)+'，请取消后重选'
   if(data.k===5&&!entry[0].trim())return '请填写活动地点'
  }
@@ -409,7 +575,7 @@ function songMatches(){
  const q=norm(music.q),key=placement(),id=q.match(/^(?:(?:id|track):?|#)?(\d+)$/)
  const selected=chosenTracks()
  const list=music.only?[...selected.values()]:tracks.map(t=>({t,key,checked:selected.has(JSON.stringify([key,t[0]]))}))
- return list.filter(({t})=>(data.k!==1||!music.daily||dailyOnly(t))&&(music.only||(+music.team===-1||t[6]===+music.team)&&(!+music.attr||t[5][0][3]===+music.attr))&&(id?t[0]===+id[1]:!q||norm(t[1]+' '+t[2]).includes(q)))
+ return list.filter(({t})=>(data.k!==1||!music.daily||dailyOnly(t))&&(music.only||(+music.team===-1||t[6]===+music.team)&&(!+music.attr||(t[5][0]?.[3]??0)===+music.attr))&&(id?t[0]===+id[1]:!q||norm(t[1]+' '+t[2]).includes(q)))
 }
 function trackCover(t){
  if(!trackImages[t[4]])return '<span class="coverPlaceholder" aria-hidden="true">♪</span>'
@@ -419,14 +585,28 @@ function songList(){
  const list=songMatches(),size=+music.size,pages=Math.ceil(list.length/size)
  music.page=Math.max(0,Math.min(music.page,pages-1))
  const start=music.page*size
+ const pageItems=list.slice(start,start+size)
+ const missingDetails=pageItems.filter(({t})=>!t[7]&&!trackDetailFailed.has(t[0])).map(({t})=>t[0])
+ if(missingDetails.length&&api.loadTrackDetail){
+  const current=data,previousTeam=eventTeam(data)
+  void ensureTrackDetails(missingDetails).then(()=>{
+   reconcileSongState(current,previousTeam)
+   if(step!==2||screenMode!=='deploy')return
+   const results=root.querySelector('#music-results')
+   if(results)results.innerHTML=songList()
+   const hints=root.querySelector('#pool-hints')
+   if(hints)hints.innerHTML=data.k===0?tokenHints():scoreHints()
+  })
+ }
  const control=data.k===0?'type="radio" name="token-track"':'type="checkbox"'
- const entries=list.slice(start,start+size).map(({t,key,checked},i)=>{
+ const entries=pageItems.map(({t,key,checked},i)=>{
   const duration=Math.floor(t[3]/60)+':'+String(t[3]%60).padStart(2,'0')
   const unavailable=data.k===1?smUnavailable(t):''
-  return `<label class="track cursor-interaction"><input class="cursor-interaction" ${control} data-track="${t[0]}" data-pool="${esc(key)}" aria-label="${esc(t[1])}${key?' · '+esc(poolTitle(key)):''}" ${checked?'checked':unavailable?'disabled':''}>${trackCover(t)}<span class="songname"><strong>${esc(t[1])}</strong><small>#${t[0]}　${teamNames[t[6]]} · ${attrs[t[5][0][3]]} · ${duration}${music.only&&key?' · '+esc(poolTitle(key)):''}</small>${unavailable?'<small class="error">'+unavailable+'</small>':dailyOnly(t)?'<small class="dailyTag">'+smRoute(t)+'</small>':''}</span></label>`
+  const note=!t[7]?(trackDetailFailed.has(t[0])?'<small class="error">谱面信息加载失败，请重试</small>':'<small class="muted">正在加载谱面信息…</small>'):unavailable?'<small class="error">'+unavailable+'</small>':dailyOnly(t)?'<small class="dailyTag">'+smRoute(t)+'</small>':''
+  return `<label class="track cursor-interaction"><input class="cursor-interaction" ${control} data-track="${t[0]}" data-pool="${esc(key)}" aria-label="${esc(t[1])}${key?' · '+esc(poolTitle(key)):''}" ${checked?'checked':unavailable?'disabled':''}>${trackCover(t)}<span class="songname"><strong>${esc(t[1])}</strong><small>#${t[0]}　${teamNames[t[6]]} · ${attrs[t[5][0]?.[3]??0]} · ${duration}${music.only&&key?' · '+esc(poolTitle(key)):''}</small>${note}</span></label>`
  }).join('')
- const stale=data.songs.map((entry,i)=>songRef(data,entry)?'':`<div class="flex between error">已失效 · ${esc(wholeSong()?entry:entry[1])}${btn('unsong-'+i,'移除','link')}</div>`).join('')
- return `${stale}<div class="songGrid">${entries||'<small>没有匹配的曲目</small>'}</div>
+ const stale=data.songs.map((entry,i)=>songRef(data,entry)?'':`<div class="flex between error">${songReferencePending()?'待加载':'已失效'} · ${esc(wholeSong()?entry:entry[1])}${btn('unsong-'+i,'移除','link')}</div>`).join('')
+ return `${songLoadNotice()}${stale}<div class="songGrid">${!tracksLoaded?'<small>'+(trackListFailed?'曲目列表加载失败':'正在加载曲目列表…')+'</small>':entries||'<small>没有匹配的曲目</small>'}</div>
  <div class="flex between songPager"><small aria-live="polite">找到 ${list.length} 首</small><div class="flex"><select aria-label="每页曲目数" data-song="size" class="cursor-interaction">${[16,32,48].map(n=>`<option value="${n}" ${size===n?'selected':''}>每页 ${n} 首</option>`).join('')}</select>${music.page?btn('songprev','上一页','link'):''}<small>${pages?(music.page+1)+' / '+pages:''}</small>${music.page+1<pages?btn('songnext','下一页','link'):''}</div></div>`
 }
 function songsView(){
@@ -467,6 +647,11 @@ root.addEventListener('change',e=>{
  else if(!node.checked)data.songs=data.songs.filter(entry=>!matches(entry))
  else if(!data.songs.some(matches))data.songs.push(wholeSong()?id:[key,'t'+id])
  msg='';render();store()
+ if(!byTrack.get(id)?.[7]&&api.loadTrackDetail){
+  void ensureTrackDetails([id]).then(()=>{
+   if(step===2&&screenMode==='deploy'){render();store()}
+  })
+ }
  const next=[...root.querySelectorAll('input[data-track]')].find(el=>+el.dataset.track===id&&el.dataset.pool===key)
  next?.focus({preventScroll:true})
 })
@@ -836,8 +1021,13 @@ function navigateTo(i,discard=false){
  }
  // Only confirmed imports and crops are part of the event. Row edits already live in data.
  pendingSection=null;pending=null;batch=null;policyReview=null;groupOpen=null;page=0
- editor=null;pan=null;atlas=null;itemPick=null
+ editor=null;pan=null;atlas=null;itemPick=null;slotPickTarget=null
  step=i
+ if(i===2||i===6)void hydrateSongState(data).then(()=>{if(step===i&&screenMode==='deploy')render()})
+ if(i===3||i===6){
+  void ensureItems().then(()=>{if(step===i&&screenMode==='deploy')render()}).catch(()=>{})
+  hydrateEventCards(data,()=>step===i&&screenMode==='deploy')
+ }
 }
 function missingSections(problems){
  const items=problems.map((why,i)=>why?`<button class="cursor-interaction" type="button" data-act="fix${i}"><b>${steps[i]}</b><span>${esc(why)}</span><strong>去完善 ›</strong></button>`:'').filter(Boolean)
@@ -902,15 +1092,15 @@ function titleBlock(title,caption){
 }
 
 function reviewPortrait(id){
- const path=iconPaths[id]
- if(!path)return ''
- const src='https://card.ganbaru.by/asset/'+path
-
- return '<img class="reviewAvatar" alt="" referrerpolicy="no-referrer" onerror="this.hidden=true" src="'+esc(src)+'">'
+ const c=index.get(id)
+ const src=c?.[12]?.avatar||(id<1000001?memberService.previewUrl('units/official/'+id+'/avatar_normal.png','thumb'):'')
+ if(!src)return ''
+ return '<img class="reviewAvatar" alt="" onerror="this.hidden=true" src="'+esc(src)+'">'
 }
 function reviewSongs(){
  const all=[...chosenTracks().values()]
- if(!all.length)return data.k===0&&data.tokenCandidates?.length?'<small>旧草稿有 '+data.tokenCandidates.length+' 首候选曲目，待选择一首</small>':'<small>未选择曲目</small>'
+ const notice=songLoadNotice()
+ if(!all.length)return notice+(data.k===0&&data.tokenCandidates?.length?'<small>旧草稿有 '+data.tokenCandidates.length+' 首候选曲目，待选择一首</small>':'<small>未选择曲目</small>')
  const isSM=data.k===1
  const pool=scorePools(data)
  const rows=all.map(({t,key})=>{
@@ -918,13 +1108,13 @@ function reviewSongs(){
   const gaps=data.k===0?tokenGaps(t):[]
   const rule=dailyOnly(t)?smRoute(t):difficulties.map(d=>smDifficulties[d-1]).join(' · ')
   return `<div class="songSample" data-song-id="${t[0]}" data-levels="${difficulties.join(' ')}">
-   ${trackCover(t)}<div><b>${esc(t[1])}</b><small>${key?esc(poolTitle(key))+' · ':''}#${t[0]} · ${esc(teamNames[t[6]])} · ${attrs[t[5][0][3]]}</small>
+   ${trackCover(t)}<div><b>${esc(t[1])}</b><small>${key?esc(poolTitle(key))+' · ':''}#${t[0]} · ${esc(teamNames[t[6]])} · ${attrs[t[5][0]?.[3]??0]}</small>
    ${isSM&&smUnavailable(t)?'<small class="error">'+smUnavailable(t)+'</small>':rule?'<small class="'+(dailyOnly(t)?'dailyTag':'')+'">'+esc(rule)+'</small>':''}
    ${gaps.length?'<small class="error">曲库缺少 '+gaps.join('、')+'</small>':''}</div></div>`
  }).join('')
  const info=isSM?`<div class="flex between"><small>${mergedSM()?'统一阶段 · 全程共用一份曲池':'分阶段 · 按难度预览匹配曲池'}</small><select data-review-level aria-label="预览 SM 难度"><option value="0">全部难度</option>${smDifficulties.map((v,i)=>'<option value="'+(i+1)+'">'+v+'</option>').join('')}</select></div>`:
  data.k===0?'<small>'+tokenRule+'</small>':wholeSong()?'<small>'+sharedRule()+'</small>':''
- return info+'<div class="sampleGrid songsPreview">'+rows+'</div><small id="noPreviewTracks" hidden>当前难度没有曲目</small>'
+ return notice+info+'<div class="sampleGrid songsPreview">'+rows+'</div><small id="noPreviewTracks" hidden>当前难度没有曲目</small>'
 }
 root.addEventListener('change',ev=>{
  if(!ev.target.matches('[data-review-level]'))return
@@ -971,7 +1161,7 @@ function summary(){
  const problems=issues()
  const group=(i,name,content)=>`<section class="summary reviewSection"><div class="flex between"><h3>${ico(sectionIcons[i],17)}${name}</h3>${step===6?btn('edit'+i,'修改','link'):''}</div>${content}</section>`
  const dates=times().map(i=>`<div><small>${labels[i]}${auto(i)?' · 自动':''}</small><b>${esc(format(data.times[i]))}</b></div>`).join('')
- const basic=`<div class="reviewMeta"><div><small>活动类型</small><b>${kinds[data.k][1]}</b></div><div><small>活动团体</small><b>${teamNames[data.team]}</b></div><div><small>写入仓库</small><b>${esc(destination.repo+' / '+destination.branch)}</b></div></div>`
+ const basic=`<div class="reviewMeta"><div><small>活动类型</small><b>${kinds[data.k][1]}</b></div><div><small>活动团体</small><b>${teamNames[eventTeam()]}</b></div><div><small>保存位置</small><b>本地覆盖</b></div></div>`
  return `<div class="reviewPanel">${step===6?missingSections(problems):''}
  ${group(0,'活动类型',basic)}
  ${group(2,'配置曲目 · '+songCount(),reviewSongs())}
@@ -1006,9 +1196,9 @@ const number=n=>(+n).toLocaleString('en-US')
 const periodTitle=g=>g===0?'累计 PT 奖励':groups[g]+'奖励'
 const tierLabel=([g,a,b])=>isRank(g)?number(a)+'–'+number(b)+' 名':number(a)+' PT'
 const slotTitle=p=>isItem(p)?itemText(p):typeof p==='number'?prizes[p]:bonusSlots[p]?.[0]||'焦点卡'+p.slice(1)
-const possiblePeople=new Set(cardRows.map(c=>c[2])).size
+const possiblePeople=memberService.peopleCount||286
 const requiredPeople=t=>t.variant===6?Number(t.people)||0:policyTypes[t.variant][3]
-const slotCount=t=>t.variant===9?0:Math.min(possiblePeople,Math.max(1,Math.trunc(requiredPeople(t)||Math.max(4,data.focus.length,...t.rows.map(r=>/^s\d+$/.test(r[3])?+r[3].slice(1):0)))))
+const slotCount=t=>t.variant===9?0:Math.min(possiblePeople,Math.max(1,Math.trunc(requiredPeople(t)||Math.max(4,data.focus.length,...(t.rows||[]).map(r=>/^s\d+$/.test(r[3])?+r[3].slice(1):0)))))
 function policyExample(k,v){
  const ref=jpEntry(k,v)
  if(!ref)return null
@@ -1017,7 +1207,8 @@ function policyExample(k,v){
  return {id:builtId(k,v),k,variant:v,name,note,v:1,rows}
 }
 const jpReference=t=>isBuiltin(t.id)?jpEntry(t.k,t.variant):null
-const tierCount=(t,g)=>new Set(t.rows.filter(r=>r[0]===g&&+r[1]>0).map(r=>+r[1])).size
+const resolvedRows=t=>Array.isArray(t.rows)?t.rows:(isBuiltin(t.id)&&t.v===1?policyExample(t.k,t.variant)?.rows??[]:[])
+const tierCount=(t,g)=>new Set(resolvedRows(t).filter(r=>r[0]===g&&+r[1]>0).map(r=>+r[1])).size
 function referenceLine(t){
  const ref=jpReference(t)
  if(!ref)return ''
@@ -1027,13 +1218,15 @@ let screenMode='home',returnMode='home',policyBank={},rule=null,ruleTab=0,policy
 const estimate=['36000','1000','1000','1000']
 const policyList=k=>jpPresets(k).map(v=>policyBank[builtId(k,v)]||policyExample(k,v)).concat(Object.values(policyBank).filter(t=>t.k===k&&!isBuiltin(t.id)))
 const byPolicy=(k,id)=>policyList(k).find(t=>t.id===id)
-const ruleDirty=()=>!!rule&&JSON.stringify(rule)!==JSON.stringify(byPolicy(rule.k,rule.id))
+const baselinePolicy=t=>t&&!Array.isArray(t.rows)?(isBuiltin(t.id)&&t.v===1?(ex=>ex?{...t,rows:ex.rows}:{...t,rows:[]})(policyExample(t.k,t.variant)):{...t,rows:[]}):t
+const ruleDirty=()=>!!rule&&JSON.stringify(rule)!==JSON.stringify(baselinePolicy(byPolicy(rule.k,rule.id)))
 const policyHeading=()=>screenMode==='home'?'活动配置':screenMode==='policies'?'更改活动模板':'活动部署'
 
 const policySource=r=>jpReference(r)&&r.v===1?'第 '+jpReference(r).num+' 期':'v'+r.v
 const policyDescription=r=>r.name+' · '+(isBuiltin(r.id)?'日服 ':'自定义 ')+policySource(r)
 const ruleChoices=t=>[...basicChoices(t.rows.map(r=>r[3])),...Array.from({length:slotCount(t)},(_,i)=>['s'+(i+1),'焦点卡'+(i+1)+(policyTypes[t.variant][4]?' · '+policyTypes[t.variant][4]:'')]),...Object.entries(bonusSlots).filter(()=>t.variant!==9).map(([p,[label]])=>[p,label])]
 async function policySave(){
+ if(ruleNeedsReview){msg='模板详情未完成复核，请先复核覆盖版本。';return false}
  const error=policyError(rule)
  if(error){msg=error;return false}
  if(!ruleDirty()){branchNote='模板已保存';return true}
@@ -1041,7 +1234,7 @@ async function policySave(){
  template.name=template.name.trim();template.note=template.note.trim()
  template.v=(byPolicy(template.k,template.id)?.v||0)+1
  template.rows.sort((a,b)=>a[0]-b[0]||+a[1]-b[1])
- if(!await commit(()=>api.saveTemplate(head,template),'奖励模板「'+template.name+'」'))return false
+ if(!await commit(()=>api.saveTemplate(ruleRevision,template),'奖励模板「'+template.name+'」','templates',template.id,ruleRevision))return false
  rule=structuredClone(policyBank[template.id])
  branchNote='已保存「'+rule.name+'」v'+rule.v+'。已有活动的奖励保持不变。'
  return true
@@ -1070,7 +1263,8 @@ function matchReason(t){
  if((count===1&&data.multi)||(count!==1&&!data.multi))return count===1?'适用于单人活动':'适用于多人活动'
  if(!count&&data.focus.length<2)return '至少选择两位焦点社员'
  if(count&&data.focus.length!==count)return '需选 '+count+' 张焦点卡'
- const need=Math.max(0,...t.rows.map(r=>/^s\d+$/.test(r[3])?+r[3].slice(1):0))
+ const rows=resolvedRows(t)
+ const need=Math.max(0,...rows.map(r=>/^s\d+$/.test(r[3])?+r[3].slice(1):0))
  if(data.focus.length<need)return '需先选择焦点卡'+need
  if(rarity&&data.focus.some(id=>index.get(id)?.[5]!==rarity))return '焦点卡需为 '+rarity
  return ''
@@ -1091,13 +1285,46 @@ function pickedPolicy(){
  const fallback=data.noFocus?9:data.multi?1:0
  return options.find(t=>t.id===policyChoice)||options.find(t=>t.variant===fallback)||options[0]
 }
-function openRule(t){
- rule=structuredClone(t);ruleTab=0;batch=null;page=0;waitingAction=null
+async function ensureTemplate(t){
+ if(!t)return t
+ if(Array.isArray(t.rows))return t
+ if(isBuiltin(t.id)&&t.v===1){
+  const ex=policyExample(t.k,t.variant)
+  if(ex){policyBank[t.id]={...t,rows:ex.rows};return policyBank[t.id]}
+ }
+ const res=await api.templateDetail(t.id)
+ templateRevisions[t.id]=res.revision
+ policyBank[t.id]=res.document
+ return res.document
+}
+async function openRule(t,revisionOverride){
+ const ticket=++ruleLoadSeq
+ const initial=Array.isArray(t.rows)?t:isBuiltin(t.id)&&t.v===1?(ex=>ex?{...t,rows:ex.rows}:{...t,rows:[]})(policyExample(t.k,t.variant)):{...t,rows:[]}
+ const initialText=JSON.stringify(initial)
+ rule=structuredClone(initial);ruleRevision=revisionOverride??templateRevisions[t.id]??templateCatalogRevision
+ ruleBaseSnapshot=shared.templates[t.id]&&Array.isArray(t.rows)?structuredClone(initial):null
+ ruleNeedsReview=!!shared.templates[t.id]&&!Array.isArray(t.rows)
+ ruleTab=0;batch=null;page=0;waitingAction=null
+ void ensureItems().then(()=>{if(screenMode==='policies')render()})
+ if(ruleNeedsReview&&api.templateDetail){
+  try{
+   const response=await api.templateDetail(t.id)
+   if(ticket!==ruleLoadSeq)return
+   if(!validRevision(response.revision))throw Error('模板版本无效，请重新复核。')
+   const full=response.document
+   templateRevisions[t.id]=response.revision;policyBank[t.id]=full
+   if(screenMode==='policies'&&rule?.id===t.id&&JSON.stringify(rule)===initialText){
+    rule=structuredClone(full);ruleBaseSnapshot=structuredClone(full);ruleRevision=response.revision;ruleNeedsReview=false;render()
+   }
+  }catch(err){msg=failure(err);render()}
+ }
 }
 function selectRuleSource(from){
- returnMode=from;screenMode='policies';branchNote='';openRule(pickedPolicy())
+ returnMode=from;screenMode='policies';branchNote='';void openRule(pickedPolicy())
 }
 function newRule(four=false){
+ if(ruleNeedsReview){msg='模板详情未完成复核，请先复核覆盖版本。';return}
+ const sourceRevision=ruleRevision
  const variant=four?2:rule.variant
  const base=four?'四人 SR':'自定义场景'
  let name=base,n=1
@@ -1106,12 +1333,13 @@ function newRule(four=false){
  if(four){
   created.note=policyTypes[2][1]
   created.rows=[row(0,25000,0,'s1',1),row(0,50000,0,'s2',1),row(1,1,10000,'s3',2),row(1,1,10000,'s4',1),row(1,10001,50000,'s3',1),row(1,10001,50000,'s4',1)]
-  openRule(created);branchNote='四人 SR 为自定义结构，请按本期需要调整示例档位。';return
+  openRule(created,sourceRevision);branchNote='四人 SR 为自定义结构，请按本期需要调整示例档位。';return
  }
- openRule(created)
+ openRule(created,sourceRevision)
  branchNote='已复制当前奖励。填写适用条件并保存后，即可在部署中选用。'
 }
 function leaveRule(target,select=false){
+ ruleLoadSeq++
  if(select&&target==='deploy'&&rule&&data.k===rule.k&&byPolicy(rule.k,rule.id))policyChoice=rule.id
  rule=null;waitingAction=null;screenMode=target;batch=null;page=0;branchNote=''
 }
@@ -1119,16 +1347,24 @@ function rewardCards(){
  return [...new Set([...data.focus,...Object.values(data.additional||{}).map(Number)])]
 }
 const outsideRef=(p,ids)=>typeof p==='string'&&p.startsWith('u')&&!ids.includes(+p.slice(1))&&!Object.values(data.additional||{}).includes(+p.slice(1))
-function openReview(){
- const t=pickedPolicy(),why=matchReason(t)||policyError(t)
- if(why){msg=why+'，请先调整焦点卡或选择其他模板。';return}
+async function openReview(){
+ let t=pickedPolicy()
+ try{
+  if(!Array.isArray(t.rows))t=await ensureTemplate(t)
+  await ensureItems()
+ }catch(err){msg=failure(err);render();return}
+ const why=matchReason(t)||policyError(t)
+ if(why){msg=why+'，请先调整焦点卡或选择其他模板。';render();return}
  const assign={}
  for(const [,,,p] of t.rows){
   if(!bonusSlots[p])continue
   const old=data.additional?.[p]
   assign[p]=old&&!data.focus.includes(old)&&index.get(old)?.[5]===bonusSlots[p][1]?old:0
  }
+ const missingIds=Object.values(assign).filter(Boolean)
+ if(missingIds.length)await ensureCards(missingIds)
  policyReview={t:structuredClone(t),assign}
+ render()
 }
 function applyReview(){
  const {t,assign}=policyReview
@@ -1160,7 +1396,7 @@ const hubIcons=['M5 7h14v13H5zM8 4v5m8-5v5M5 11h14M9 15l2 2 4-4','M4 5h16M4 12h1
 function chrome6(){
  const home=screenMode==='home'
  return `<div class="head flex"><span class="logo">${ico(kinds[2][3])}</span><span class="brand">NPPS4</span><span class="sub">/</span>${home?'<b>活动配置</b>':btn('hub-home','活动配置','link crumb')+'<span class="sub">/</span><b>'+policyHeading()+'</b>'}
- <span class="env">●　${esc(destination.repo+' / '+destination.branch)} · ${esc(head.slice(0,8))}</span>
+ <span class="env">●　本地覆盖 · 版本 ${esc(String(head??'未知'))}</span> ${btn('review-revision','复核覆盖版本','link')}
  ${screenMode==='deploy'&&!finished&&!editor&&atlas===null&&!batch&&!itemPick&&groupOpen===null&&!policyReview?btn('hub-open',ico(hubIcons[1],15)+' 更改活动模板','editorLink'):''}
  ${canSave()?'<div class="saveResult"><span id="draftResult" role="status">'+esc(draftMessage)+'</span>'+btn('save',ico('M5 3h11l5 5v13H3V3h2M8 3v6h8V3M8 21v-8h8v8',16)+' 保存草稿','saveDraft')+'</div>':''}</div>`
 }
@@ -1176,6 +1412,7 @@ function configHome(){
  ${entry(0,'活动部署','选择玩法、活动卡和曲目，套用奖励模板，核对素材与时间。',finished?'查看提交结果':rev&&same()?'继续草稿 v'+rev+' · '+steps[step]:active?'继续配置 · '+steps[step]:'新建活动')}
  ${entry(1,'更改活动模板','按活动类型和焦点卡张数配置累计 PT 与 PT 排名奖励。','管理奖励模板')}
  </div>
+ ${songLoadNotice()}
  ${savedEvents()}
  <div class="hubbar"><h3>日服模板 · 按焦点卡张数查看</h3>
  <select data-rule="home-kind" aria-label="查看玩法">${kindOptions(hubKind)}</select></div>
@@ -1277,8 +1514,9 @@ function templateChoice(){
 }
 function slotPicker([p,current]){
  const [label,rarity]=bonusSlots[p]
- const all=cardRows.filter(c=>c[5]===rarity&&!data.focus.includes(c[0]))
- return `<label>${label}<select data-assignment="${p}" aria-label="${label}"><option value="0">从社员目录选择 ${rarity}</option>${all.map(c=>`<option value="${c[0]}" ${c[0]===current?'selected':''}>${esc(labelCard(c[0])+(c[4]?' · '+c[4]:''))}</option>`).join('')}</select></label>`
+ const picking=slotPickTarget===p
+ const selected=current?esc(labelCard(current)):'未选择 '+rarity
+ return `<div class="slotPickerBox"><label>${label}</label><div class="flex">${btn('slot-pick-'+p,picking?'收起社员目录':(current?'更换 ':'从社员目录选择 ')+rarity)}${current?btn('slot-clear-'+p,'清除','link'):''}<small>${selected}</small></div>${picking?'<!--directory-->':''}</div>`
 }
 function applicationScreen(){
  const {t,assign}=policyReview
@@ -1306,13 +1544,21 @@ function policyState(d){
  return p.name+' v'+p.v+(jpReference(p)?' · 日服第 '+jpReference(p).num+' 期':'')+(p.groups.some(g=>!d.files[g]?.fromPolicy||d.files[g]?.edited)?' · 本期有调整':'')
 }
 async function policyChange(act){
- if(act==='hub-deploy'){screenMode='deploy';return}
+ if(act==='hub-deploy'){
+  screenMode='deploy'
+  if(step===2||step===6)void hydrateSongState(data).then(()=>{if(screenMode==='deploy')render()})
+  if(step===3||step===6){
+   void ensureItems().then(()=>{if(screenMode==='deploy')render()}).catch(()=>{})
+   hydrateEventCards(data,()=>screenMode==='deploy')
+  }
+  return
+ }
  if(act==='hub-home'){if(screenMode==='policies')leaveRule('home');else screenMode='home';hubKind=data.k;return}
  if(act==='hub-library'||act==='hub-open'){
   policyCount='all'
   const from=screenMode
   selectRuleSource(from)
-  if(from==='home'&&hubKind!==data.k)openRule(policyList(hubKind)[0])
+  if(from==='home'&&hubKind!==data.k)void openRule(policyList(hubKind)[0])
   return
  }
  if(act.startsWith('hub-profile-')){
@@ -1320,17 +1566,17 @@ async function policyChange(act){
   const t=byPolicy(k,act.slice(12))
   if(!t)return
   if(screenMode==='home'){policyCount='all';selectRuleSource('home')}
-  openRule(t);return
+  void openRule(t);return
  }
  if(act.startsWith('hub-count-')){
   policyCount=act.slice(10)
   const t=policyList(rule.k).filter(x=>isBuiltin(x.id)&&(policyCount==='all'||String(requiredPeople(x))===policyCount))
-  openRule(t.find(x=>x.id===rule.id)||t[0]);return
+  void openRule(t.find(x=>x.id===rule.id)||t[0]);return
  }
  if(act.startsWith('hub-kind-')){
   policyCount='all'
   const k=+act.slice(9)
-  openRule(policyList(k).find(t=>t.variant===rule.variant)||policyList(k)[0]);return
+  void openRule(policyList(k).find(t=>t.variant===rule.variant)||policyList(k)[0]);return
  }
  if(act==='hub-copy'||act==='hub-four'||act==='hub-blank'){
   newRule(act==='hub-four')
@@ -1352,9 +1598,9 @@ async function policyChange(act){
   page=Math.floor(rule.rows.filter(r=>r[0]===g).length/6)
   rule.rows.push(row(g,'',isRank(g)?'':0,0,1))
  }else if(act.startsWith('hub-del-'))rule.rows.splice(+act.slice(8),1)
- else if(act==='hub-preview')openReview()
- else if(act==='hub-abort')policyReview=null
- else if(act==='hub-use'&&policyReview)applyReview()
+ else if(act==='hub-preview'){await openReview();return}
+ else if(act==='hub-abort'){slotPickTarget=null;policyReview=null}
+ else if(act==='hub-use'&&policyReview){slotPickTarget=null;applyReview()}
  else if(act==='hub-manual'){
   for(const g of data.policy.groups)if(data.files[g]?.fromPolicy)delete data.files[g]
   delete data.policy;info='保留了本期奖励。请核对焦点卡引用。'
@@ -1413,38 +1659,74 @@ root.addEventListener('input',e=>{
 let hubKind=data.k
 policyBank=shared.templates
 const newId=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('')
-let eventId=newId(),eventBase=null,draftEventId=eventId,draftEventBase=null
-function failure(error){
- return error.status===409?'仓库版本已更新，本次未覆盖。请保存本机草稿或记下模板修改，刷新后重新核对。':error.message||'仓库操作失败'
+let eventId=newId(),eventBase=null,draftEventId=eventId,draftEventBase=null,draftGlobalRevision=head
+function failure(error,expected=head){
+ const current=error?.body?.current_revision
+ if(error?.status===409&&validRevision(current))return `版本冲突：编辑基准 ${expected??'未知'}，当前版本 ${current}。输入已保留，请刷新并重新核对。`
+ return error?.message||'本地覆盖操作失败'
 }
-async function commit(send,label){
- if(!snapshot.write_configured){msg='服务端未配置静态仓库写入凭据，修改尚未提交。';return false}
- if(root.inert||!window.confirm('将'+label+'写入 '+targetLabel+'？仓库内容可能公开，不会启动游戏排期。'))return false
+async function commit(send,label,kind,id,expected){
+ if(!validRevision(expected)){msg='缺少编辑基准，请先复核覆盖版本。';return false}
+ if(root.inert||!window.confirm('将'+label+'保存到本地覆盖？保存后需应用变更。'))return false
  root.inert=true
  root.setAttribute('aria-busy','true')
  try{
   const result=await send()
-  if(!result.base_commit_sha||!result.document?.events||!result.document.templates||result.target.repo!==destination.repo||result.target.branch!==destination.branch||result.target.path!==destination.path)
-   throw Error('无法确认提交结果，请刷新后核实仓库记录')
-  head=result.base_commit_sha
-  shared=result.document
-  deployment=null
-  void refreshDeployment()
+  if(!validRevision(result.revision)||!result.document)throw Error('无法确认保存结果，请刷新后核实')
+  shared[kind][id]=result.document
+  if(kind==='events')head=result.revision
+  else {ruleRevision=result.revision;templateRevisions[id]=result.revision;ruleBaseSnapshot=structuredClone(result.document)}
   policyBank=shared.templates
+  void refreshDeployment()
   return true
- }catch(error){msg=failure(error);return false}
+ }catch(error){msg=failure(error,expected);return false}
  finally{root.inert=false;root.removeAttribute('aria-busy')}
+}
+async function reviewRevision(){
+ root.inert=true
+ if(screenMode==='policies')ruleLoadSeq++
+ try{
+  const latest=await api.loadEvents()
+  if(!validRevision(latest.revision))throw Error('服务端未返回有效版本')
+  if(screenMode==='policies'&&rule){
+   let current=null
+   if(latest.document.templates[rule.id]){
+    const detail=await api.templateDetail(rule.id)
+    if(detail.revision!==latest.revision)throw Error('模板读取期间版本已变化，请重新复核。')
+    current=detail.document
+   }
+   const changed=JSON.stringify(ruleBaseSnapshot)!==JSON.stringify(current)
+   const comparison=changed?'模板内容已变化。\n原基准：'+JSON.stringify(ruleBaseSnapshot,null,2)+'\n当前保存值：'+JSON.stringify(current,null,2)
+    :'模板内容与原基准一致。'
+   if(!window.confirm(`当前覆盖版本为 ${latest.revision}。${comparison}\n保留当前输入并以此版本继续，确定吗？`))return
+   shared=latest.document;policyBank=shared.templates
+   for(const key of Object.keys(templateRevisions))delete templateRevisions[key]
+   templateCatalogRevision=latest.revision
+   if(current){policyBank[rule.id]=current;templateRevisions[rule.id]=latest.revision}
+   ruleBaseSnapshot=structuredClone(current);ruleRevision=latest.revision;ruleNeedsReview=false
+   msg='已复核模板版本，当前输入仍保留。请再次核对后保存。'
+   return
+  }
+  if(!matchesRevision(latest.document.events[eventId],eventBase)){
+   msg='该活动的已保存内容已变化。请先保存本机草稿，再重新打开活动并核对。';render();return
+  }
+  if(!window.confirm(`当前覆盖版本为 ${latest.revision}。保留当前活动输入并以此版本继续，确定吗？`))return
+  shared=latest.document;policyBank=shared.templates;head=latest.revision;templateCatalogRevision=latest.revision
+  for(const key of Object.keys(templateRevisions))delete templateRevisions[key]
+  msg='已复核覆盖版本。请再次核对输入后保存。';render()
+ }catch(error){msg=failure(error)}
+ finally{root.inert=false;render()}
 }
 async function submitEvent(){
  const event=sharedEvent(data)
  if(!matchesRevision(shared.events[eventId],eventBase)){
-  msg='此草稿对应的活动已被更新，请重新打开仓库版本后核对。';return
+  msg='此草稿对应的活动已被更新，请重新打开已保存版本后核对。';return
  }
  const artwork=specs.map((_,i)=>current(i))
  const images=imageChanges(artwork,eventBase)
  const changed=specs.filter((_,i)=>images[i]!==null).map(s=>s.title)
- const label='活动「'+event.name+'」配置'+(changed.length?'及'+changed.join('、'):'（沿用仓库图片）')
- if(await commit(()=>api.saveEvent(head,eventId,eventBase,event,images),label)){
+ const label='活动「'+event.name+'」配置'+(changed.length?'及'+changed.join('、'):'（沿用已保存图片）')
+ if(await commit(()=>api.saveEvent(head,eventId,event,images),label,'events',eventId,head)){
   eventBase=shared.events[eventId].revision
   for(const item of artwork)item.savedRevision=eventBase
   save();finished=true
@@ -1452,17 +1734,16 @@ async function submitEvent(){
 }
 const releaseLabels={preview:'发布预览',publish:'发布',withdraw:'撤回',terminate:'紧急终止',archive:'归档',delete:'删除'}
 let deployment=null,filter='',releaseMessage=''
-queueMicrotask(refreshDeployment)
-async function refreshDeployment(){
+async function refreshDeployment(redraw=true){
  try{
   if(!api.deployment)return
   deployment=await api.deployment()
-  releaseMessage=deployment.base_commit_sha===head?'':'仓库有更新，请先刷新页面。'
+  releaseMessage=deployment.revision!==head?'活动编辑基准与当前覆盖版本不同，请复核后保存。':''
  }catch(error){releaseMessage=failure(error)}
- render()
+ if(redraw)render()
 }
 function releaseControls(id,event){
- if(!deployment||deployment.base_commit_sha!==head)return ''
+ if(!deployment||!validRevision(deployment.revision))return ''
  const entry=deployment.entries[id],active=deployment.installed[id],now=Date.now()/1000
  const status=phase(entry,now)
  const pending=entry&&entry.saved_revision!==event.revision?' · 有未发布修改':''
@@ -1471,12 +1752,20 @@ function releaseControls(id,event){
  return '<div class="flex"><small>'+status+' · ID '+(entry?.event_id??'待分配')+' · 保存 v'+event.revision+' · 发布 '+(entry?'v'+entry.revision:'无')+' · 生效 '+effective+pending+'</small>'+buttons+'</div>'
 }
 async function releaseAction(action,id){
- const event=shared.events[id]
  root.inert=true
  try{
+  if(!deployment||!validRevision(deployment.revision))throw Error('无法获取覆盖版本，请刷新状态后重试')
+  const actionRevision=deployment.revision
+  let event=shared.events[id]
+  if(action==='preview'||action==='publish'){
+   const detail=await api.eventDetail(id)
+   if(detail.revision!==actionRevision)throw Error('覆盖版本已变化，请刷新状态后重新预览。')
+   event=shared.events[id]=detail.document
+  }
   let text=releaseLabels[action]+'「'+event.name+'」'
   if(action==='preview'||action==='publish'){
-   const result=await api.eventAction(id,'preview',head)
+   const result=await api.eventAction(id,'preview',actionRevision)
+   if(result.revision!==actionRevision)throw Error('预览版本与已复核版本不同，请刷新后重试。')
    const changes=differences(result.previous,result.entry)
    text+='\nID '+result.entry.event_id+' · '+kinds[event.k][1]+' · v'+result.entry.revision+
     '\n北京时间 '+event.times.join(' → ')+'\n曲目 '+event.songs.length+' · 奖励 '+event.rows.length+
@@ -1491,12 +1780,16 @@ async function releaseAction(action,id){
   }
   if(action==='terminate')text+='\n停止新对局，保留已有成绩并进入结算。'
   if(!window.confirm(text+'\n确认继续？'))return
-  const result=await api.eventAction(id,action,head)
-  head=result.base_commit_sha
+  const result=await api.eventAction(id,action,actionRevision)
+  if(!validRevision(result.revision))throw Error('无法确认操作结果，请刷新状态核实')
   if(action==='delete')delete shared.events[id]
   await refreshDeployment()
-  releaseMessage=releaseLabels[action]+'已提交 · '+head.slice(0,8)+'，请刷新部署状态确认生效。'
- }catch(error){releaseMessage=failure(error)}
+  releaseMessage=action==='terminate'?'紧急终止已立即生效；其他排期变更仍需应用。':releaseLabels[action]+'已保存为待应用变更 · 版本 '+result.revision+'。'
+ }catch(error){
+  const reason=failure(error,deployment?.revision)
+  if(action==='terminate'){await refreshDeployment(false);releaseMessage=reason+' 紧急终止可能已保存，请核对状态后再重试。'}
+  else releaseMessage=reason
+ }
  finally{root.inert=false;render()}
 }
 async function editRules(){
@@ -1542,37 +1835,86 @@ async function editRules(){
  root.append(dialog);dialog.showModal()
 }
 
+function eventStartText(event){
+ if(Array.isArray(event.times)&&event.times[0])return format(event.times[0])
+ const iso=event.schedule?.start_at
+ if(iso){
+  const ms=Date.parse(iso)
+  if(Number.isFinite(ms))return new Date(ms+28800000).toISOString().slice(0,16).replace('T',' ')
+ }
+ return '待填写'
+}
+function summaryStateText(event){
+ const parts=[]
+ if(event.state)parts.push(({configured:'已配置',published:'已发布',withdrawn:'已撤回',archived:'已归档'})[event.state]||event.state)
+ if(event.published_event_id)parts.push('ID '+event.published_event_id)
+ if(event.revision)parts.push('保存 v'+event.revision)
+ if(event.published_revision)parts.push('发布 v'+event.published_revision)
+ if(event.published_saved_revision&&event.revision&&event.published_saved_revision!==event.revision)parts.push('有未发布修改')
+ return parts.join(' · ')
+}
 function savedEvents(){
- let html='<div class="hubbar"><h3>仓库活动</h3><small>'+esc(targetLabel)+'</small></div>'
- html+=btn('refresh-deployment','刷新部署状态','link')+btn('filter-events','筛选名称或状态','link')+'<p aria-live="polite">'+esc(releaseMessage)+' '+esc(({checking:'部署检查中',failed:'部署失败',rolled_back:'已回滚',active:'运行正常'})[deployment?.status?.state]||'')+' · '+esc(({queued:'等待构建',in_progress:'构建中',completed:deployment?.workflow?.conclusion==='success'?'构建完成':'构建失败',unavailable:'无法读取构建记录'})[deployment?.workflow?.status]||'')+'</p>'
+ let html='<div class="hubbar"><h3>已保存活动</h3><small>本地覆盖</small></div>'
+ const pendingTag=deployment?.pending_apply&&deployment.dirty_domains?.includes('events')?'<span class="badge">活动变更待应用</span>':''
+ html+='<div class="flex">'+btn('refresh-deployment','刷新状态','link')+btn('filter-events','筛选名称或状态','link')+pendingTag+'</div>'
+ html+='<p aria-live="polite">'+esc(releaseMessage)+'</p>'
  html+='<div class="scenarioQuick">'
  for(const [id,event] of Object.entries(shared.events)){
-  if(filter&&!(event.name+kinds[event.k][1]+phase(deployment?.entries[id],Date.now()/1000)).includes(filter))continue
-  html+='<div class="box">'
-  html+=btn('open-event-'+id,esc(event.name+' · '+format(event.times[0])),'shortcut')+btn('clone-event-'+id,'复制','link')+releaseControls(id,event)+'</div>'
+  const statusLabel=deployment?.entries[id]?phase(deployment.entries[id],Date.now()/1000):summaryStateText(event)
+  if(filter&&!(event.name+(kinds[event.k]?.[1]||'')+statusLabel).includes(filter))continue
+  const banner=event.previews?.banner?'<img class="eventBannerThumb" style="max-width:160px;height:auto;border-radius:6px;display:block;margin-bottom:6px" alt="" loading="lazy" onerror="this.hidden=true" src="'+esc(memberService.previewUrl(event.previews.banner,'thumb'))+'">':''
+  html+='<div class="box">'+banner
+  html+=btn('open-event-'+id,esc(event.name+' · '+eventStartText(event)),'shortcut')+btn('clone-event-'+id,'复制','link')+(releaseControls(id,event)||'<div class="flex"><small>'+esc(statusLabel)+'</small></div>')+'</div>'
  }
- if(!Object.keys(shared.events).length)html+='<small>尚无已提交的活动</small>'
+ if(!Object.keys(shared.events).length)html+='<small>尚无已保存的活动</small>'
  return html+'</div>'+branchNotice()
 }
-async function reopen(id,clone=false){
- if(!same()&&!finished&&JSON.stringify(data)!==JSON.stringify(defaults(0))&&!window.confirm('打开仓库配置将替换当前未保存的内容，继续吗？'))return
- root.inert=true;msg=''
- try{
-  const event=shared.events[id]
-  const {images}=await api.images(id,head)
-  const loaded=await Promise.all(images.map(async(encoded,i)=>{
-   const file=new Blob([Uint8Array.from(atob(encoded),c=>c.charCodeAt(0))],{type:'image/png'})
+async function loadFallbackEventBlobs(id){
+ const urls=['banner','background'].map(role=>memberService.previewUrl('events/definitions/'+id+'/assets/'+role+'.png','full'))
+ return await Promise.all(urls.map(async (url,i)=>{
+  try{
+   const resp=await fetch(url,{credentials:'include'})
+   if(!resp.ok)return null
+   const file=await resp.blob()
    const src=await createImageBitmap(file)
    const output=canv(specs[i].w,specs[i].h)
    copyImage(output,src)
-   return {i,file,src,output,mode:'fixed',savedRevision:event.revision,name:specs[i].title+'.png'}
-  }))
+   return {i,file,src,output,mode:'fixed',savedRevision:null,name:specs[i].title+'.webp'}
+  }catch{return null}
+ }))
+}
+async function reopen(id,clone=false){
+ if(!same()&&!finished&&JSON.stringify(data)!==JSON.stringify(defaults(0))&&!window.confirm('打开已保存配置将替换当前未保存的内容，继续吗？'))return
+ root.inert=true;msg=''
+ try{
+  const [detail]=await Promise.all([api.eventDetail(id),ensureItems(),ensureTracks()])
+  if(!validRevision(detail.revision))throw Error('服务端未返回有效版本')
+  head=detail.revision
+  const event=detail.document
+  shared.events[id]=event
+  await ensureSongRefs(event)
+  await ensureCards(referencedCardIds(event))
+  let loaded=[]
+  if(validRevision(head)){
+   const {images}=await api.images(id)
+   loaded=await Promise.all(images.map(async(encoded,i)=>{
+    const file=new Blob([Uint8Array.from(atob(encoded),c=>c.charCodeAt(0))],{type:'image/png'})
+    const src=await createImageBitmap(file)
+    const output=canv(specs[i].w,specs[i].h)
+    copyImage(output,src)
+    return {i,file,src,output,mode:'fixed',savedRevision:event.revision,name:specs[i].title+'.png'}
+   }))
+  }else{
+   loaded=await loadFallbackEventBlobs(id)
+  }
   eventId=id;eventBase=event.revision
   data={...defaults(event.k),...restoreEvent(event),art:loaded.map(item=>{
+   if(!item)return null
    const key=newId();artCache.set(key,item);return key
   })}
+  normalizeSongs(data)
   if(clone){eventId=newId();eventBase=null;data.name+=' 副本'}
-  screenMode='deploy';finished=false;step=6;cardsOpen=false;policyChoice='';pending=null
+  screenMode='deploy';finished=false;step=6;cardsOpen=false;policyChoice='';pending=null;slotPickTarget=null
   music=initMusic();syncArt();sweep()
  }catch(error){msg=failure(error)}
  finally{root.inert=false;render()}
@@ -1586,8 +1928,8 @@ function render(){
  }
  derive()
  const title=['选择活动类型','活动卡配置','配置活动曲目','配置活动奖励',editor?'调整裁切':atlas!==null?'底层纹理预览':'上传活动素材','设置活动时间','核对配置','提交活动配置'][step]
- const caption=['',kinds[data.k][1]+' · '+teamNames[data.team],kinds[data.k][1]+' · '+teamNames[data.team]+' · '+songCount(),kinds[data.k][1]+' · '+teamNames[data.team]+' · '+data.rows.length+' 项奖励',editor?'等比缩放 · 锁定输出比例':atlas!==null?'透明区域自动补齐':'PNG · 每张最大 20 MiB','活动时区 UTC+8',issues().some(Boolean)?'点击配置项可继续编辑':'全部配置已通过检查','草稿 v'+rev+' · 页面预检通过'][step]
- const body=finished?`<div class="done"><b>✓</b><h2>活动配置已提交</h2><p>${esc(data.name)} · 草稿 v${rev}</p><p>活动开始　${format(data.times[0])}（UTC+8）</p><small>仅保存活动配置，未启动游戏排期或发奖。</small>${btn('new','再建一期')}</div>`:`${titleBlock(title,caption)}${[types,pickView,songsView,awards,artwork,dates,summary,summary][step]()}`
+ const caption=['',kinds[data.k][1]+' · '+teamNames[eventTeam()],kinds[data.k][1]+' · '+teamNames[eventTeam()]+' · '+songCount(),kinds[data.k][1]+' · '+teamNames[eventTeam()]+' · '+data.rows.length+' 项奖励',editor?'等比缩放 · 锁定输出比例':atlas!==null?'透明区域自动补齐':'PNG · 每张最大 20 MiB','活动时区 UTC+8',issues().some(Boolean)?'点击配置项可继续编辑':'全部配置已通过检查','草稿 v'+rev+' · 页面预检通过'][step]
+ const body=finished?`<div class="done"><b>✓</b><h2>活动配置已保存为待应用变更</h2><p>${esc(data.name)} · 草稿 v${rev}</p><p>活动开始　${format(data.times[0])}（UTC+8）</p><small>仅保存活动配置，未启动游戏排期或发奖。</small>${btn('new','再建一期')}</div>`:`${titleBlock(title,caption)}${[types,pickView,songsView,awards,artwork,dates,summary,summary][step]()}`
  const markup=`${chrome6()}
  ${sectionTabs()}
  <div class="body">${body}<div id="notice" aria-live="polite">${msg?`<div class="box error" role="alert">${esc(msg)}</div>`:''}</div></div>
@@ -1609,7 +1951,7 @@ function render(){
   input.focus()
  }
 }
-// Manual saves use one browser-local slot per repository target. Do not replace an in-progress form on startup.
+// Keep the browser-local draft independent of the staged server data.
 const draftDB='npps4-event-draft-v1'
 let draftMessage='',savedOnPage=0,writeDraft=Promise.resolve(),draftTicket=0
 function draftTransaction(record){
@@ -1619,9 +1961,25 @@ function draftTransaction(record){
   open.onerror=()=>reject(open.error)
   open.onsuccess=()=>{
    const db=open.result,tx=db.transaction('events',record?'readwrite':'readonly')
-   const docs=tx.objectStore('events'),key=location.pathname+'|'+targetLabel
-   const operation=record?docs.put(record,key):docs.get(key)
-   tx.oncomplete=()=>{db.close();resolve(operation.result)}
+   const docs=tx.objectStore('events'),key=location.pathname+'|local'
+   let result
+   if(record)docs.put(record,key)
+   else {
+    const read=docs.get(key)
+    read.onsuccess=()=>{
+     result=read.result
+     if(result)return
+     // Earlier versions used a different suffix; recover those drafts without changing them.
+     const cursor=docs.openCursor()
+     cursor.onsuccess=()=>{
+      const row=cursor.result
+      if(!row)return
+      if(typeof row.key==='string'&&row.key.startsWith(location.pathname+'|'))result=row.value
+      else row.continue()
+     }
+    }
+   }
+   tx.oncomplete=()=>{db.close();resolve(result)}
    tx.onabort=()=>{db.close();reject(tx.error)}
   }
  })
@@ -1634,8 +1992,8 @@ function updateSaveLabel(){
 }
 function save(){
  if(!same()){draft=structuredClone(data);rev++;sweep()}
- draftEventId=eventId;draftEventBase=eventBase;savedOnPage=step
- const version=++draftTicket,record={rev,step,eventId,eventBase,data:draft,scoreMatchPools:scorePools(draft),art:[]}
+ draftEventId=eventId;draftEventBase=eventBase;draftGlobalRevision=head;savedOnPage=step
+ const version=++draftTicket,record={rev,step,eventId,eventBase,globalRevision:head,data:draft,scoreMatchPools:scorePools(draft),art:[]}
  if(draft.k===0)record.tokenCollectionCharts=draft.songs.length===1?tokenCharts(byTrack.get(draft.songs[0])):[]
  for(const [i,id] of draft.art.entries()){
   const item=artCache.get(id)
@@ -1650,6 +2008,19 @@ function save(){
  }).catch(()=>{
   if(version===draftTicket){draftMessage='本机存储不可用，草稿暂存于当前页面';updateSaveLabel()}
  })
+}
+const referencedCardIds=event=>[...(event?.focus||[]),...Object.values(event?.additional||{}).map(Number),
+ ...(event?.rows||[]).filter(r=>typeof r[3]==='string'&&r[3].startsWith('u')).map(r=>+r[3].slice(1))]
+function hydrateEventCards(event,canRender=()=>true){
+ const missing=referencedCardIds(event).filter(id=>Number.isInteger(id)&&id>0&&!getCachedCard(id))
+ if(!missing.length)return
+ const previousTeam=eventTeam(event)
+ void ensureCards(missing).then(()=>{reconcileSongState(event,previousTeam);if(canRender())render()}).catch(()=>{})
+}
+function hydrateRecoveredEvent(event){
+ void ensureItems().then(()=>render()).catch(()=>{})
+ hydrateEventCards(event)
+ void hydrateSongState(event).then(()=>render())
 }
 async function recoverLocalDraft(){
  try{
@@ -1670,10 +2041,11 @@ async function recoverLocalDraft(){
   if(rev||draft||draftTicket||finished)return
   const fresh=screenMode==='home'&&step===0&&JSON.stringify(data)===JSON.stringify(defaults(0))
   for(const item of cache)artCache.set(item.id,item)
-  draft=saved.data;draftEventId=saved.eventId||newId();draftEventBase=saved.eventBase??null;normalizeSongs(draft);ensureTeam(draft)
+  draft=saved.data;draftEventId=saved.eventId||newId();draftEventBase=saved.eventBase??null;draftGlobalRevision=validRevision(saved.globalRevision)?saved.globalRevision:null;normalizeSongs(draft)
   rev=saved.rev||1;savedOnPage=pages.includes(saved.step)?saved.step:0
   if(fresh){
-   eventId=draftEventId;eventBase=draftEventBase;data=structuredClone(draft);step=savedOnPage;music=initMusic();syncArt();hubKind=data.k
+   eventId=draftEventId;eventBase=draftEventBase;head=draftGlobalRevision;data=structuredClone(draft);step=savedOnPage;music=initMusic();syncArt();hubKind=data.k
+   if(step>0)hydrateRecoveredEvent(data)
    render()
   }else updateSaveLabel()
  }catch{/* Keep the page usable with in-memory drafts when storage is blocked. */}
@@ -1841,7 +2213,19 @@ root.addEventListener('change',async e=>{
 root.addEventListener('click',async e=>{
  const act=e.target.closest('button')?.dataset.act
  if(!act||reading!==null||root.inert)return
+ if(act==='retry-songs')return retrySongs()
  if(act==='refresh-deployment')return refreshDeployment()
+ if(act==='review-revision')return reviewRevision()
+ if(act.startsWith('slot-pick-')&&policyReview){
+  const target=act.slice(10)
+  slotPickTarget=slotPickTarget===target?null:target
+  render();return
+ }
+ if(act.startsWith('slot-clear-')&&policyReview){
+  policyReview.assign[act.slice(11)]=0
+  if(slotPickTarget===act.slice(11))slotPickTarget=null
+  render();return
+ }
  if(act==='filter-events'){filter=window.prompt('活动名称、玩法或状态，留空显示全部',filter)??filter;render();return}
  if(act.startsWith('release-')){const [,action,id]=act.split('-');return releaseAction(action,id)}
  if(act==='edit-rules'){try{await editRules()}catch(error){msg=failure(error);render()}return}
@@ -1918,13 +2302,25 @@ root.addEventListener('click',async e=>{
  else choose(k)
  }else if(act==='switch'&&pending!==null)choose(pending)
  else if(act==='cancel')pending=null
- else if(act==='restore'){policyChoice='';eventId=draftEventId;eventBase=draftEventBase;data=structuredClone(draft);music=initMusic();pending=null;syncArt();sweep()}
+ else if(act==='restore'){
+  policyChoice='';eventId=draftEventId;eventBase=draftEventBase;head=draftGlobalRevision;data=structuredClone(draft);music=initMusic();pending=null;syncArt();sweep()
+  hydrateRecoveredEvent(data)
+ }
  else if(pending!==null)msg='请先确认或取消切换玩法'
  else if(act==='save')return
  else if(act==='add'){page=Math.floor(rowsFor(groupOpen).length/6);data.rows.push(row(groupOpen,'',0,0,1));markEdit(groupOpen)}
  else if(act.startsWith('del')){data.rows.splice(+act.slice(3),1);markEdit(groupOpen)}
- else if(act==='new'){eventId=newId();eventBase=null;draftTicket++;draftMessage='';cardsOpen=false;itemPick=null;policyChoice='';data=defaults(data.k);step=0;music=initMusic();clearDirectory();finished=false;rev=0;draft=null;syncArt();sweep()}
+ else if(act==='new'){
+  try{
+   const latest=await api.loadEvents()
+   if(!validRevision(latest.revision))throw Error('服务端未返回有效版本')
+   shared=latest.document;policyBank=shared.templates;head=latest.revision;templateCatalogRevision=latest.revision
+   for(const key of Object.keys(templateRevisions))delete templateRevisions[key]
+   eventId=newId();eventBase=null;draftTicket++;draftMessage='';cardsOpen=false;itemPick=null;policyChoice='';data=defaults(data.k);step=0;music=initMusic();clearDirectory();finished=false;rev=0;draft=null;syncArt();sweep()
+  }catch(error){msg=failure(error)}
+ }
  else if(act==='next'&&step>=6){
+  await hydrateSongState(data)
   if(issues().some(Boolean)){step=6;msg='请先完善待处理的配置'}
   else if(step===6){if(!same())save();step=7}
   else if(same())await submitEvent()
@@ -1961,5 +2357,6 @@ root.addEventListener('input',e=>{
 })
 render()
 recoverLocalDraft()
+void refreshDeployment()
 return pick
 }

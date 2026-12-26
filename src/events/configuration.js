@@ -1,4 +1,4 @@
-// Keep local file names, unconfirmed crops and editor state out of the shared repository.
+// Keep local file names, unconfirmed crops and editor state out of the saved event.
 export function sharedEvent(data) {
   const { k, team, name, focus, multi, noFocus, additional, songs, song_pool_mode, times, rows } = data
   const event = { k, team, name: name.trim(), focus, multi, noFocus, additional, songs, song_pool_mode, times, rows }
@@ -36,7 +36,7 @@ export function imageChanges(images, revision) {
     : item.output.toDataURL('image/png').split(',')[1])
 }
 
-// A recovered draft can predate the currently loaded repository snapshot.
+// A recovered draft can predate the currently loaded event.
 export function matchesRevision(stored, base) {
   return (stored?.revision ?? null) === base
 }

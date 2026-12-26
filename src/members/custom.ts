@@ -2,6 +2,7 @@ import { cardLevelCap, colors, rarities, type Card, type Catalog } from './catal
 import { cellEdits, defaultGrowth, type GrowthDraft } from './growth'
 import type { Changes } from './editor'
 import type { Frame } from './customCrop'
+import taxonomy from './taxonomy.json'
 
 export type Slot = 'main' | 'awakened'
 export interface CustomMember {
@@ -40,8 +41,25 @@ export const imagePrefix = 'data:image/png;base64,'
 export const activeSlot = (member: CustomMember, awake: boolean): Slot =>
   awake && !member.awakenedOnly && member.art.awakened ? 'awakened' : 'main'
 
+const staticProfiles = taxonomy.profiles as Record<string, {
+  awakenedOnly: boolean; locked: boolean; rarities: string[]
+  colors: Record<string, string[]>; skill: boolean; leader: boolean
+}>
+const staticBases = taxonomy.bases as Record<string, number>
+
 // Initial rank is independent of the number of distinct artwork IDs.
 export function kindProfile(data: Catalog, kind: number) {
+  const staticProfile = staticProfiles[String(kind)]
+  if (staticProfile) {
+    return {
+      awakenedOnly: staticProfile.awakenedOnly,
+      locked: staticProfile.locked,
+      rarities: [...staticProfile.rarities],
+      colors: (rarity: string) => [...(staticProfile.colors[rarity] ?? [])],
+      skill: staticProfile.skill,
+      leader: staticProfile.leader,
+    }
+  }
   const cards = data.cards.filter(c => c.kind === kind)
   if (!cards.length) throw new Error('Unknown card kind')
   const awakened = cards.filter(c => c.rank === 2).length
@@ -57,6 +75,13 @@ export function kindProfile(data: Catalog, kind: number) {
 
 // The same deterministic order is exported to units/custom-rules.json.
 export function growthBase(data: Catalog, rarity: string, color: string, kind = 1) {
+  const baseId = staticBases[`${kind}|${rarity}|${color}`]
+  if (baseId) {
+    const baseline = data.baselines?.get(baseId)
+    if (baseline) return baseline
+    const loaded = data.cards.find(c => c.id === baseId)
+    if (loaded) return loaded
+  }
   const card = data.cards.find(c => c.rarity === rarity && c.color === color && c.kind === kind && (kind !== 1 || c.rank === 1))
   if (!card) throw new Error('Unknown growth base')
   return card

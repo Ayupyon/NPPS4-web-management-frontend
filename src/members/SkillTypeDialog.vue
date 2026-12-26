@@ -1,11 +1,14 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { effects, triggers, type Card, type Catalog } from './catalog'
+import { computed, onMounted, ref, watch } from 'vue'
+import { listUnits } from '../api/catalog'
+import { effects, kindOrder, triggers, type Card, type Catalog } from './catalog'
+import { listAll, loadTemplate } from './loaders'
+import { remember, type MemberIndex } from './search'
 import type { MemberText } from './text'
 import { editableFields } from './editor'
 import { createLibrary, typeLabel } from './skillTemplates'
 
-const props=defineProps<{card:Card;data:Catalog;l:MemberText;library:ReturnType<typeof createLibrary>;current:number}>()
+const props=defineProps<{card:Card;data:Catalog;l:MemberText;library:ReturnType<typeof createLibrary>;current:number;index?:MemberIndex}>()
 const emit=defineEmits<{cancel:[];apply:[sid:number]}>()
 const {card,data,library}=props
 const t=(s:string)=>props.l.t(s)
@@ -14,13 +17,43 @@ const sid=ref(props.current)
 const initial=library.resolve(card,props.current).card
 const effect=ref(initial.effect)
 const trigger=ref(initial.trigger)
-const choices=[...library.skills.values()].filter(c=>library.allowed(card,c))
-const kinds=[...new Set(choices.map(c=>c.effect))].sort((a,b)=>a-b)
-const conditions=computed(()=>[...new Set(choices.filter(c=>c.effect===effect.value).map(c=>c.trigger))].sort((a,b)=>a-b))
-const count=(c:Card)=>c.sid?data.skillLevels[c.sid].length:0
+const loading=ref(false)
+const triggerCache=new Map<number,number[]>()
+const choiceCache=new Map<string,Card[]>()
+const triggerRevision=ref(0)
+const choiceRevision=ref(0)
+
+const localChoices=[...library.skills.values()].filter(c=>library.allowed(card,c))
+const kinds=computed(()=>{
+  const fromFacets=(props.index?.options.effect??[])
+    .filter(o=>o.count>0)
+    .map(o=>Number(o.id))
+    .filter(e=>card.kind===4?e===0:e>0)
+  const fromLocal=localChoices.map(c=>c.effect)
+  return [...new Set([...fromFacets,...fromLocal])].sort((a,b)=>a-b)
+})
+const conditions=computed(()=>{
+  void triggerRevision.value
+  if(effect.value===-1)return []
+  if(effect.value===0)return [0]
+  const cached=triggerCache.get(effect.value)
+  const fromLocal=localChoices.filter(c=>c.effect===effect.value).map(c=>c.trigger)
+  return [...new Set([...(cached??[]),...fromLocal])].filter(n=>card.kind===4?n===0:n>0).sort((a,b)=>a-b)
+})
+const choices=computed(()=>{
+  void choiceRevision.value
+  if(effect.value===-1)return []
+  const cached=choiceCache.get(`${effect.value}:${trigger.value}`)??[]
+  const bySid=new Map<number,Card>()
+  for(const c of [...localChoices,...cached]){
+    if(c.sid&&c.effect===effect.value&&c.trigger===trigger.value&&!bySid.has(c.sid))bySid.set(c.sid,c)
+  }
+  return [...bySid.values()]
+})
+const count=(c:Card)=>c.sid?data.skillLevels[c.sid]?.length??c.skillCap??0:0
 const priority=(c:Card)=>c.sid===props.current?-2:c.sid===card.sid?-1:
   Number(c.rarity!==card.rarity)*100 + Math.abs(count(c)-(count(card)||16))*2 + Number(c.color!==card.color)
-const options=computed(()=>choices.filter(c=>c.effect===effect.value&&c.trigger===trigger.value)
+const options=computed(()=>choices.value
   .map(c=>c.sid===card.sid?card:c).sort((a,b)=>priority(a)-priority(b)||a.no-b.no))
 const searching=ref(false)
 const query=ref('')
@@ -29,7 +62,7 @@ const matching=computed(()=>{
   if(!q)return options.value
   const num=q.match(/^(no\.?|id|#)?\s*(\d+)$/i)
   const hits=new Map<number,Card>()
-  for(const c of data.cards){
+  for(const c of [...options.value,...data.cards]){
     if(!c.sid||c.effect!==effect.value||c.trigger!==trigger.value||hits.has(c.sid))continue
     const found=num?((num[1]!=='id'&&c.no===+num[2])||((!num[1]||num[1]==='id')&&c.sid===+num[2]))
       :[props.l.name(c),props.l.skill(c),c.skill].some(v=>v.toLowerCase().includes(q))
@@ -38,6 +71,42 @@ const matching=computed(()=>{
   return [...hits.values()]
 })
 const source=computed(()=>matching.value.find(c=>c.sid===sid.value))
+async function loadTriggers(e:number){
+  if(!props.index||e<=0||triggerCache.has(e))return
+  const page=await listUnits({filters:{effect:[String(e)],kind:kindOrder},page_size:24})
+  const list=Object.entries(page.facets.trigger??{}).filter(([,n])=>n>0).map(([k])=>Number(k)).sort((a,b)=>a-b)
+  triggerCache.set(e,list)
+  triggerRevision.value++
+  if(!list.includes(trigger.value)&&list.length){
+    trigger.value=list.includes(3)?3:list[0]
+  }
+}
+async function loadChoices(e:number,tr:number){
+  if(!props.index||e===-1)return
+  const key=`${e}:${tr}`
+  if(!choiceCache.has(key)){
+    loading.value=true
+    try{
+      const page=await listAll({filters:{effect:[String(e)],trigger:[String(tr)],kind:kindOrder}})
+      remember(props.index,page.items)
+      choiceCache.set(key,page.items)
+      choiceRevision.value++
+      if(!source.value&&matching.value.length)sid.value=matching.value[0]?.sid??0
+    }finally{loading.value=false}
+  }
+}
+async function ensureSourceTable(targetSid:number){
+  if(!targetSid||!props.index||data.skillLevels[targetSid]?.length)return
+  loading.value=true
+  try{
+    await loadTemplate(props.index,targetSid)
+    library.refresh()
+    choiceRevision.value++
+  }finally{loading.value=false}
+}
+watch(effect,e=>{void loadTriggers(e)},{immediate:true})
+watch([effect,trigger],([e,tr])=>{void loadChoices(e,tr)},{immediate:true})
+watch(sid,value=>{void ensureSourceTable(value)},{immediate:true})
 function find(value:string){
   query.value=value
   if(!source.value)sid.value=matching.value[0]?.sid??0
@@ -59,9 +128,15 @@ function restore(){
   trigger.value=card.trigger
   sid.value=card.sid??0
 }
+async function applySelection(){
+  if(sid.value&&props.index&&!data.skillLevels[sid.value]?.length){
+    await ensureSourceTable(sid.value)
+  }
+  emit('apply',sid.value)
+}
 const reference=computed(()=>{
   const c=source.value
-  if(!c||!c.trigger)return []
+  if(!c||!c.trigger||!c.sid||!data.skillLevels[c.sid]?.length)return []
   const samples=[...new Set([1,c.skillCap,count(c)])]
   const fields=editableFields(c,data)
   return samples.map(lv=>({lv,fields:fields.filter(f=>f.level===lv)}))
@@ -127,7 +202,7 @@ onMounted(()=>dialog.value?.showModal())
   <div class="line type-actions">
    <button v-if="card.no" class="button is-small is-ghost" id="originalSkill" :disabled="sid===(card.sid??0)&&effect===card.effect" @click="restore">{{l.tr('选回原技能','元の特技','Original skill')}}</button>
    <button class="button is-light ml-auto" @click="emit('cancel')">{{t('取消')}}</button>
-   <button id="applySkillType" class="button is-primary" :disabled="sid===current||(!source&&effect!==-1)" @click="emit('apply',sid)">{{l.tr('应用到编辑器','適用','Apply')}}</button>
+   <button id="applySkillType" class="button is-primary" :disabled="loading||sid===current||(!source&&effect!==-1)" @click="applySelection">{{l.tr('应用到编辑器','適用','Apply')}}</button>
   </div>
  </dialog>
 </template>

@@ -1,40 +1,72 @@
 import { request } from './client'
+import { requireRevision } from './overlays'
 import { listItems, type ItemKind, type ItemSummary } from './items'
+import { getSongDetail, listSongs, type SongListItem } from './songs'
 
-interface Chart {
-  live_setting_id: number; difficulty: number; stage_level: number; attribute_icon_id: number
+export interface EventChart {
+  live_setting_id: number | null; difficulty: number; stage_level: number; attribute_icon_id: number
   s_rank_combo: number; swing_flag: number; ac_flag: number; live_icon_asset: string
 }
-interface Track {
+export interface EventTrack {
   live_track_id: number; name: string; name_en: string | null; member_category: number
-  live_time: number; charts: Chart[]; daily: boolean
+  live_time: number; charts: EventChart[]; daily: boolean; detailed?: boolean
 }
 interface Snapshot {
-  base_commit_sha: string
-  target: { repo: string; branch: string; path: string }
+  revision: number
   document: { templates: Record<string, unknown>; events: Record<string, unknown> }
 }
+export interface EventSummary {
+  id: string
+  name: string
+  k: number
+  revision?: number
+  state?: string
+  published_event_id?: number | null
+  published_revision?: number | null
+  published_saved_revision?: number | null
+  schedule?: { start_at?: string; end_at?: string; settle_until?: string; close_at?: string }
+  times?: string[]
+  previews?: { banner?: string; background?: string }
+  [key: string]: unknown
+}
 export interface EventCatalog extends Snapshot {
-  write_configured: boolean
-  tracks: Track[]
+  events?: EventSummary[]
+  templates?: Record<string, unknown>
+  presets?: Record<string, unknown>
+  reward_references?: Record<string, unknown>
+  tracks?: EventTrack[]
   jpRewards: Record<string, unknown>
   prizes: string[]
+}
+export interface EventDetailResponse { revision: number; document: Record<string, unknown> }
+export interface TemplateDetailResponse { revision: number; document: Record<string, unknown> }
+export interface EventDeployment {
+  revision: number
+  applied_revision: number
+  pending_apply: boolean
+  dirty_domains: string[]
+  apply_status: Record<string, unknown> | null
+  entries: Record<string, Record<string, unknown>>
+  installed: Record<string, Record<string, unknown>>
 }
 
 const endpoint = '/api/v1/events'
 export const loadEvents = () => request<EventCatalog>(endpoint)
-export const images = (id: string, sha: string) =>
-  request<{ images: string[] }>(endpoint + '/' + id + '/images?base_commit_sha=' + encodeURIComponent(sha))
+export const eventDetail = (id: string) => request<EventDetailResponse>(endpoint + '/' + encodeURIComponent(id))
+export const templateDetail = (id: string) =>
+  request<TemplateDetailResponse>(endpoint + '/templates/' + encodeURIComponent(id))
+export const images = (id: string) =>
+  request<{ images: string[] }>(endpoint + '/' + encodeURIComponent(id) + '/images')
 
-export function saveTemplate(sha: string, template: object) {
-  return request<Snapshot>(endpoint + '/templates', {
-    method: 'PUT', body: { template, base_commit_sha: sha },
+export function saveTemplate(revision: number, template: object) {
+  return request<{ revision: number; document: Record<string, unknown> }>(endpoint + '/templates', {
+    method: 'PUT', body: { template, expected_revision: requireRevision(revision) },
   })
 }
 
-export function saveEvent(sha: string, id: string, revision: number | null, event: object, images: (string | null)[]) {
-  return request<Snapshot>(endpoint, {
-    method: 'PUT', body: { id, event, images, expected_revision: revision, base_commit_sha: sha },
+export function saveEvent(revision: number, id: string, event: object, images: (string | null)[]) {
+  return request<{ revision: number; id: string; document: Record<string, unknown> }>(endpoint, {
+    method: 'PUT', body: { id, event, images, expected_revision: requireRevision(revision) },
   })
 }
 
@@ -55,11 +87,69 @@ export async function loadItems() {
   return (await Promise.all([read('general'), read('recovery')])).flat()
 }
 
-export function eventAction(id: string, action: string, sha: string) {
-  return request<{ base_commit_sha: string }>(endpoint + '/' + id + '/' + action, {
-    method: 'POST', body: { base_commit_sha: sha },
+export async function loadTracks(): Promise<EventTrack[]> {
+  const tracks: EventTrack[] = []
+  let total: number | undefined
+  for (let page = 1; ; page++) {
+    const data = await listSongs({ status: 'enabled', page, page_size: 100 })
+    total ??= data.total
+    for (const item of data.items as (SongListItem & { charts?: EventChart[] })[]) {
+      const hasFullCharts = Array.isArray(item.charts)
+      tracks.push({
+        live_track_id: item.live_track_id,
+        name: item.name,
+        name_en: item.name_en,
+        member_category: item.member_category ?? 0,
+        live_time: item.live_time ?? 0,
+        daily: item.in_rotation,
+        detailed: hasFullCharts,
+        charts: hasFullCharts ? item.charts! : item.difficulties.map(d => ({
+          live_setting_id: null,
+          difficulty: d.difficulty,
+          stage_level: d.stage_level,
+          attribute_icon_id: d.attribute_icon_id,
+          s_rank_combo: 0,
+          swing_flag: 0,
+          ac_flag: 0,
+          live_icon_asset: item.cover_asset ?? '',
+        })),
+      })
+    }
+    if (tracks.length >= total || !data.items.length) return tracks
+  }
+}
+
+export async function loadTrackDetail(trackId: number, daily = false): Promise<EventTrack> {
+  const { track } = await getSongDetail(trackId)
+  const charts: EventChart[] = track.settings
+    .filter(s => s.difficulty !== 5 && (!Array.isArray(s.entries) || !s.entries.length || s.entries.some(e => e.enabled)))
+    .map(s => ({
+      live_setting_id: s.live_setting_id ?? null,
+      difficulty: s.difficulty,
+      stage_level: s.stage_level,
+      attribute_icon_id: s.attribute_icon_id,
+      s_rank_combo: s.s_rank_combo ?? 0,
+      swing_flag: s.swing_flag ?? 0,
+      ac_flag: s.ac_flag ?? 0,
+      live_icon_asset: s.live_icon_asset ?? '',
+    }))
+  return {
+    live_track_id: track.live_track_id ?? trackId,
+    name: track.name,
+    name_en: track.name_en,
+    member_category: track.member_category ?? 0,
+    live_time: track.live_time ?? 0,
+    daily,
+    detailed: true,
+    charts,
+  }
+}
+
+export function eventAction(id: string, action: string, revision: number) {
+  return request<any>(endpoint + '/' + encodeURIComponent(id) + '/' + action, {
+    method: 'POST', body: { expected_revision: requireRevision(revision) },
   })
 }
 
-export const deployment = () => request(endpoint + '/deployment')
-export const preset = (kind: string) => request(endpoint + '/presets/' + kind)
+export const deployment = () => request<EventDeployment>(endpoint + '/deployment')
+export const preset = (kind: string) => request<{ rules: Record<string, unknown> }>(endpoint + '/presets/' + encodeURIComponent(kind))
