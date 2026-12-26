@@ -1,7 +1,8 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRouter } from 'vue-router'
 import { ApiError } from '../api/client'
-import { artwork, loadCustom, loadCustomMember, saveCustom, type CustomSnapshot } from '../api/customMembers'
+import { artwork, deleteCustom, loadCustom, loadCustomMember, saveCustom, type CustomSnapshot } from '../api/customMembers'
+import { staleRevision } from '../api/overlays'
 import type { Catalog } from './catalog'
 import { defaults, growthBase, imagePrefix, keepAwakenedArt, newMember, payload, type CustomMember, type Slot } from './custom'
 import { renderCrop } from './customCrop'
@@ -22,7 +23,7 @@ export function useCustomSession(props: { identity?: number; index: MemberIndex;
   const repository = shallowRef<CustomSnapshot>()
   const allRepository = shallowRef<CustomSnapshot>()
   const saved = computed(() => identity ? repository.value?.document.members[identity] : undefined)
-  const version = ref('')
+  const version = ref<number | null>(null)
   const original = ref<string>()
   const library = createLibrary(data)
   const ready = ref(false)
@@ -44,7 +45,7 @@ export function useCustomSession(props: { identity?: number; index: MemberIndex;
   function source(slot: Slot) {
     const value = form.value.art[slot]
     if (value?.startsWith(imagePrefix)) return value
-    if (value && identity) return artwork(identity, slot, version.value)
+    if (value && identity) return artwork(identity, slot)
   }
 
   async function ensureMemberDeps(member: CustomMember) {
@@ -59,7 +60,7 @@ export function useCustomSession(props: { identity?: number; index: MemberIndex;
     library.refresh()
   }
 
-  function assign(member: CustomMember, ref: string, local?: CustomDraft) {
+  function assign(member: CustomMember, revision: number | null, local?: CustomDraft) {
     // Schema 1 records written before the type selector were regular cards.
     const kind = member.kind ?? 1
     const base = growthBase(data, member.rarity, member.color, kind)
@@ -79,7 +80,7 @@ export function useCustomSession(props: { identity?: number; index: MemberIndex;
     draft.value = changed.value = !!local
     original.value = local ? local.original : JSON.stringify(saved.value)
     dirty.value = false
-    version.value = ref
+    version.value = revision
     ready.value = true
   }
 
@@ -107,13 +108,13 @@ export function useCustomSession(props: { identity?: number; index: MemberIndex;
           remoteError.value = (e as Error).message
         }
       }
-      const head = repository.value?.base_commit_sha ?? ''
+      const head = repository.value?.revision ?? null
       if (initial || !ready.value) {
         try {
           const local = await customDraft(identity)
           if (local) {
             await ensureMemberDeps(local.member)
-            assign(local.member, local.ref, local)
+            assign(local.member, typeof local.revision === 'number' ? local.revision : null, local)
           }
         } catch {
           error.value = tr('无法读取本机草稿','下書きを読めません','Cannot read local draft')
@@ -126,9 +127,8 @@ export function useCustomSession(props: { identity?: number; index: MemberIndex;
           error.value = warning
         }
       }
-      // A commit touching other members does not invalidate this draft.
-      if (!identity || (saved.value && original.value === JSON.stringify(saved.value))) version.value = head
-      conflict.value = !!(identity && head && head !== version.value)
+      // Keep the revision captured with the draft until the user explicitly reviews a newer one.
+      conflict.value = head !== null && head !== version.value
       if (conflict.value && !changed.value && saved.value) {
         await ensureMemberDeps(saved.value)
         assign(saved.value, head)
@@ -138,13 +138,13 @@ export function useCustomSession(props: { identity?: number; index: MemberIndex;
   }
 
   function keepLocal() {
-    if (!saved.value || !repository.value || !conflict.value) return
-    if (!window.confirm(tr('保留当前表单和新上传的图片，未替换的图片采用仓库新版。再次提交将覆盖这名社员的仓库配置，是否继续？',
+    if (!repository.value || !conflict.value) return
+    if (!window.confirm(tr('保留当前表单和新上传的图片，未替换的图片采用已保存版本。再次保存将覆盖这名社员的配置，是否继续？',
       '入力済みの設定とアップロードを維持し、未変更の画像は最新に更新しますか？',
       'Keep your form and uploads and take the newest unchanged images? The next commit replaces this member.'))) return
     for (const slot of ['main','awakened'] as const) {
       const image = form.value.art[slot]
-      if (image && !image.startsWith(imagePrefix)) {
+      if (image && !image.startsWith(imagePrefix) && saved.value) {
         const latest = saved.value.art[slot]
         if (latest !== image) {
           const frame = saved.value.frames?.[slot]
@@ -155,7 +155,7 @@ export function useCustomSession(props: { identity?: number; index: MemberIndex;
         else delete form.value.art[slot]
       }
     }
-    version.value = repository.value.base_commit_sha
+    version.value = repository.value.revision
     original.value = JSON.stringify(saved.value)
     dirty.value = true
     conflict.value = false
@@ -166,7 +166,7 @@ export function useCustomSession(props: { identity?: number; index: MemberIndex;
     error.value = ''
     try {
       const member: CustomMember = JSON.parse(JSON.stringify({ ...form.value, changes }))
-      await customDraft(identity, { member, ref: version.value, original: original.value })
+      await customDraft(identity, { member, revision: version.value, original: original.value })
       draft.value = true
       dirty.value = false
       message.value = props.l.t('已保存至本机')
@@ -181,14 +181,14 @@ export function useCustomSession(props: { identity?: number; index: MemberIndex;
     busy.value = true
     try {
       await customDraft(identity, null)
-      assign(saved.value ?? newMember(data), repository.value?.base_commit_sha ?? '')
+      assign(saved.value ?? newMember(data), repository.value?.revision ?? null)
       conflict.value = false
     } catch { error.value = tr('重置失败','リセット失敗','Reset failed') }
     finally { busy.value = false }
   }
 
   async function publish(changes: Changes) {
-    if (busy.value || !repository.value || conflict.value) return
+    if (busy.value || !repository.value || version.value === null || conflict.value) return
     busy.value = true
     error.value = ''
     try {
@@ -208,8 +208,8 @@ export function useCustomSession(props: { identity?: number; index: MemberIndex;
       const snapshot = await saveCustom(version.value, identity, document)
       repository.value = allRepository.value = snapshot
       await ensureMemberDeps(snapshot.document.members[snapshot.id])
-      assign(snapshot.document.members[snapshot.id], snapshot.base_commit_sha)
-      message.value = tr('已提交','保存済み','Committed') + ' · ' + snapshot.base_commit_sha.slice(0, 8)
+      assign(snapshot.document.members[snapshot.id], snapshot.revision)
+      message.value = '已保存为待应用变更 · 版本 ' + snapshot.revision
       try { await customDraft(identity, null) }
       catch { error.value = tr('已提交，但本机草稿清理失败。','保存済み。下書き削除失敗。','Committed. Could not clear local draft.') }
       if (!identity) {
@@ -217,12 +217,33 @@ export function useCustomSession(props: { identity?: number; index: MemberIndex;
         await router.replace('/members/custom/' + snapshot.id + '/edit')
       }
     } catch (e) {
-      if (e instanceof ApiError && e.status === 409) {
+      const current = staleRevision(e)
+      if (current !== null) {
         conflict.value = true
-        repository.value = undefined
-        error.value = tr('仓库版本已变更，请刷新版本。','更新してください。','Version changed. Refresh to continue.')
+        error.value = `版本冲突：编辑基准 ${version.value}，当前版本 ${current}。请刷新并核对。`
       }
       else error.value = (e as Error).message
+    } finally { busy.value = false }
+  }
+
+  async function remove() {
+    if (!identity || version.value === null || busy.value || conflict.value) return
+    if (!window.confirm(`确定删除自定义社员 #${identity}？保存后需应用变更。`)) return
+    busy.value = true; error.value = ''
+    try {
+      await deleteCustom(identity, version.value)
+      try { await customDraft(identity, null) }
+      catch { window.alert('删除已保存为待应用变更，但无法清理本机草稿。') }
+      dirty.value = false
+      busy.value = false
+      await router.push('/members')
+    } catch (e) {
+      const current = staleRevision(e)
+      if (current !== null) { conflict.value = true; error.value = `版本冲突：编辑基准 ${version.value}，当前版本 ${current}。请刷新并核对。` }
+      else if (e instanceof ApiError && e.status === 409 && e.body && typeof e.body === 'object') {
+        const body = e.body as { owner_count?: number; unit_count?: number; event_references?: unknown }
+        error.value = `无法删除：${body.owner_count ?? 0} 名玩家持有 ${body.unit_count ?? 0} 张；活动引用：${JSON.stringify(body.event_references ?? [])}`
+      } else error.value = e instanceof Error ? e.message : '删除失败'
     } finally { busy.value = false }
   }
 
@@ -237,5 +258,5 @@ export function useCustomSession(props: { identity?: number; index: MemberIndex;
   onBeforeUnmount(() => window.removeEventListener('beforeunload', unload))
 
   return { form, edits, repository, allRepository, saved, ready, busy, dirty, changed, draft, message, error,
-    offline, remoteError, conflict, source, refresh, loadAllCustom, saveDraft, reset, publish, library, keepLocal }
+    offline, remoteError, conflict, source, refresh, loadAllCustom, saveDraft, reset, publish, library, keepLocal, remove }
 }

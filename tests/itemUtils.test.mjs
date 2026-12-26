@@ -242,7 +242,7 @@ test('extractItemDocument strips computed ItemDetail fields cleanly', () => {
     usage_stats: { owner_count: 10, total_amount: 50, static_references: [] },
     can_restore: true,
     overridden: false,
-    base_commit_sha: 'abc1234',
+    revision: 0,
     item: {
       item_id: 1,
       item_tab_id: 1,
@@ -271,7 +271,7 @@ test('extractItemDocument strips computed ItemDetail fields cleanly', () => {
   }
 
   const doc = extractItemDocument(detail)
-  assert.equal('base_commit_sha' in doc, false)
+  assert.equal('revision' in doc, false)
   assert.equal('usage_stats' in doc, false)
   assert.equal('asset_previews' in doc, false)
   assert.equal('can_restore' in doc, false)

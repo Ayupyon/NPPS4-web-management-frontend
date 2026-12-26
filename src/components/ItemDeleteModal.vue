@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { describeError } from '../api/songs'
+import { requireRevision, validRevision } from '../api/overlays'
 import {
   archiveItem,
   deleteItem,
@@ -24,7 +25,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'close'): void
-  (e: 'changed', payload: { action: 'archived' | 'unarchived' | 'deleted'; itemId: number; commitSha: string }): void
+  (e: 'changed', payload: { action: 'archived' | 'unarchived' | 'deleted'; itemId: number; revision: number }): void
 }>()
 
 const detail = ref<ItemDetail | null>(null)
@@ -34,10 +35,11 @@ const loading = ref(true)
 const loadError = ref('')
 const busy = ref<'' | 'archive' | 'delete' | 'force-delete'>('')
 const actionError = ref('')
+const stale = ref(false)
 const confirmText = ref('')
 
 const detailReady = computed(() => !loading.value && !loadError.value && detail.value !== null)
-const hasCommitSha = computed(() => Boolean(detail.value?.base_commit_sha))
+const hasRevision = computed(() => validRevision(detail.value?.revision))
 const isCustom = computed(() => (detail.value?.origin ?? props.origin) === 'custom')
 const isProtected = computed(() => (detail.value?.protected ?? props.protectedItem) === true)
 const isArchived = computed(() => detail.value?.archived ?? props.archived)
@@ -52,7 +54,7 @@ const hasUsageOrRefs = computed(() => {
 const isUnforceableConflict = computed(() => conflict.value?.forceable === false)
 const needsForceConfirm = computed(() => conflict.value !== null && conflict.value.forceable !== false)
 const canHardDelete = computed(
-  () => detailReady.value && hasCommitSha.value && isCustom.value && !isProtected.value && !isUnforceableConflict.value,
+  () => detailReady.value && hasRevision.value && isCustom.value && !isProtected.value && !isUnforceableConflict.value,
 )
 const confirmOk = computed(() => {
   const t = confirmText.value.trim()
@@ -63,6 +65,7 @@ async function load() {
   loading.value = true
   loadError.value = ''
   actionError.value = ''
+  stale.value = false
   conflict.value = null
   try {
     const d = await getItemDetail(props.kind, props.itemId)
@@ -79,8 +82,8 @@ async function load() {
 
 async function toggleArchive() {
   if (busy.value || isProtected.value || !detailReady.value) return
-  if (!detail.value?.base_commit_sha) {
-    actionError.value = '缺少仓库提交基准 (base_commit_sha)，请确认 GitHub 写入已配置并刷新重试。'
+  if (!validRevision(detail.value?.revision)) {
+    actionError.value = '缺少覆盖版本，请刷新重试。'
     return
   }
   busy.value = 'archive'
@@ -89,16 +92,17 @@ async function toggleArchive() {
     const nextArchived = !isArchived.value
     const r = await archiveItem(props.kind, props.itemId, {
       archived: nextArchived,
-      base_commit_sha: detail.value.base_commit_sha,
+      expected_revision: requireRevision(detail.value?.revision),
     })
     emit('changed', {
       action: nextArchived ? 'archived' : 'unarchived',
       itemId: props.itemId,
-      commitSha: r.commit_sha,
+      revision: r.revision,
     })
     emit('close')
   } catch (e) {
-    actionError.value = describeError(e, '归档操作失败').message
+    const result = describeError(e, '归档操作失败', detail.value?.revision)
+    actionError.value = result.message; stale.value = !!result.stale
   } finally {
     busy.value = ''
   }
@@ -112,9 +116,9 @@ async function hardDelete(force = false) {
   try {
     const r = await deleteItem(props.kind, props.itemId, {
       force,
-      base_commit_sha: detail.value?.base_commit_sha ?? undefined,
+      expected_revision: requireRevision(detail.value?.revision),
     })
-    emit('changed', { action: 'deleted', itemId: props.itemId, commitSha: r.commit_sha })
+    emit('changed', { action: 'deleted', itemId: props.itemId, revision: r.revision })
     emit('close')
   } catch (e) {
     const parsed = parseDeleteConflict(e)
@@ -127,7 +131,8 @@ async function hardDelete(force = false) {
       conflict.value = parsed
       actionError.value = ''
     } else {
-      actionError.value = describeError(e, '删除道具失败').message
+      const result = describeError(e, '删除道具失败', detail.value?.revision)
+      actionError.value = result.message; stale.value = !!result.stale
     }
   } finally {
     busy.value = ''
@@ -204,7 +209,7 @@ onBeforeUnmount(() => {
           </p>
           <p v-if="isProtected" class="is-size-7 has-text-grey">🔒 核心货币 (ID 2/3/4) 受保护，不可归档。</p>
           <p v-else-if="!detailReady" class="is-size-7 has-text-grey">等待道具详情加载完成后可操作。</p>
-          <p v-else-if="!hasCommitSha" class="is-size-7 has-text-grey">🔒 GitHub 写入未配置或缺少提交基准，暂不可归档。</p>
+          <p v-else-if="!hasRevision" class="is-size-7 has-text-grey">🔒 缺少覆盖版本，暂不可归档。</p>
           <button
             v-else
             type="button"
@@ -231,8 +236,8 @@ onBeforeUnmount(() => {
           <template v-else-if="!isCustom">
             <p class="is-size-7 has-text-grey">🔒 官方道具不可硬删除，请使用「归档」或「还原官方」。</p>
           </template>
-          <template v-else-if="!hasCommitSha">
-            <p class="is-size-7 has-text-grey">🔒 缺少仓库提交基准 (base_commit_sha)，GitHub 写入可能未配置，不可硬删除。</p>
+          <template v-else-if="!hasRevision">
+            <p class="is-size-7 has-text-grey">🔒 缺少覆盖版本，不可硬删除。</p>
           </template>
           <template v-else-if="isUnforceableConflict">
             <div class="notification is-danger is-light py-2 px-3 mb-0 is-size-7">
@@ -245,7 +250,7 @@ onBeforeUnmount(() => {
           </template>
           <template v-else>
             <p class="is-size-7 has-text-grey mb-2">
-              将提交到 GitHub 删除整个自制道具目录（含自定义 PNG 资源）。请输入道具名称或 ID 以确认：
+              将删除自制道具及其自定义 PNG 资源。请输入道具名称或 ID 以确认：
             </p>
             <input
               v-model="confirmText"
@@ -290,6 +295,7 @@ onBeforeUnmount(() => {
         </div>
 
         <div v-if="actionError" class="notification is-danger is-light py-2 mt-3">{{ actionError }}</div>
+        <button v-if="stale" class="button is-small" @click="load">重新加载引用并复核</button>
       </section>
 
       <footer class="modal-card-foot">

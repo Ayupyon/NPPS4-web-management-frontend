@@ -1,5 +1,6 @@
 import type { RandomChart } from '../randomChart'
 import { ApiError, buildQuery, request } from './client'
+import { requireRevision, staleRevision } from './overlays'
 
 /* ------------------------------------------------------------------ */
 /* Types (see Phase 2 shared API contract)                             */
@@ -9,46 +10,7 @@ export type SongOrigin = 'official' | 'custom'
 export type SongStatusFilter = 'enabled' | 'disabled' | 'archived' | 'all'
 export type EntryMode = 'normal' | 'special'
 
-/* ---- 1. Static assets sync status ---- */
-
-export interface LatestWorkflow {
-  status: string // queued | in_progress | completed
-  conclusion: string | null // success | failure | ...
-  html_url: string | null
-  updated_at: string | null
-  head_sha: string | null
-}
-
-export interface SyncStatus {
-  catalog_configured: boolean
-  github_configured: boolean
-  github_repo: string | null
-  github_branch: string | null
-  active_revision: string | null
-  active_built_at: string | null
-  active_track_count: number | null
-  github_head_sha: string | null
-  github_head_message: string | null
-  in_sync: boolean | null
-  /** Per module (`units`, `items`, `songs`, `events`) comparison of GitHub HEAD with the installed release. */
-  modules?: Record<string, ModuleDeployment>
-  pending_deployment?: boolean
-  latest_workflow: LatestWorkflow | null
-  error: string | null
-}
-
-export interface ModuleDeployment {
-  active_revision: string | null
-  github_head_sha: string | null
-  in_sync: boolean
-  pending_deployment: boolean
-}
-
-export interface SyncNowResponse {
-  triggered: boolean
-  trigger_file: string
-  triggered_at: string
-}
+/* ---- Song catalog ---- */
 
 /* ---- 2. Song list ---- */
 
@@ -80,6 +42,7 @@ export interface SongListItem {
 }
 
 export interface SongListResponse {
+  revision: number
   total: number
   page: number
   page_size: number
@@ -188,7 +151,7 @@ export interface SongReferences {
 }
 
 export interface SongDetail {
-  base_commit_sha: string | null
+  revision: number
   track: Track
   references: SongReferences
 }
@@ -222,8 +185,7 @@ export interface AssetUpload {
 }
 
 export interface SongSaveRequest {
-  base_commit_sha?: string | null
-  commit_message?: string
+  expected_revision: number
   track: Track
   chart_uploads: Record<string, LiveNote[]>
   chart_deletes: string[]
@@ -233,27 +195,27 @@ export interface SongSaveRequest {
 
 export interface SongSaveResponse {
   live_track_id: number
-  commit_sha: string
+  revision: number
   warnings: string[]
 }
 
 export interface SongStatusPatch {
-  enabled?: boolean
-  archived?: boolean
-  base_commit_sha?: string | null
+  enabled: boolean
+  archived: boolean
+  expected_revision: number
 }
 
 export interface SongStatusResponse {
   live_track_id: number
   enabled: boolean
   archived: boolean
-  commit_sha: string
+  revision: number
 }
 
 export interface SongDeleteResponse {
   deleted: boolean
   live_track_id: number
-  commit_sha: string
+  revision: number
 }
 
 /* ---- 4. Beatmap validation & rotations ---- */
@@ -308,7 +270,7 @@ export interface SpecialEntry {
 }
 
 export interface RotationsResponse {
-  base_commit_sha: string | null
+  revision: number
   rotations: RotationRow[]
   /** Sorted by `live_track_id`, `difficulty`. Empty when no local `live.db_` is installed. */
   special_entries: SpecialEntry[]
@@ -321,27 +283,18 @@ export interface RotationsResponse {
 }
 
 export interface RotationsUpdateRequest {
-  base_commit_sha: string | null
-  commit_message?: string
+  expected_revision: number
   rotations: RotationRow[]
 }
 
 export interface RotationsUpdateResponse {
-  commit_sha: string
+  revision: number
   warnings: string[]
 }
 
 /* ------------------------------------------------------------------ */
 /* Functions                                                           */
 /* ------------------------------------------------------------------ */
-
-export function getSyncStatus(): Promise<SyncStatus> {
-  return request<SyncStatus>('/api/v1/assets/sync-status')
-}
-
-export function triggerSyncNow(): Promise<SyncNowResponse> {
-  return request<SyncNowResponse>('/api/v1/assets/sync-now', { method: 'POST' })
-}
 
 export function listSongs(query: SongListQuery = {}): Promise<SongListResponse> {
   return request<SongListResponse>(`/api/v1/songs${buildQuery({ ...query })}`)
@@ -371,8 +324,8 @@ export function patchSongStatus(trackId: number, body: SongStatusPatch): Promise
   return request<SongStatusResponse>(`/api/v1/songs/${trackId}/status`, { method: 'PATCH', body })
 }
 
-export function deleteSong(trackId: number): Promise<SongDeleteResponse> {
-  return request<SongDeleteResponse>(`/api/v1/songs/${trackId}`, { method: 'DELETE' })
+export function deleteSong(trackId: number, revision: number): Promise<SongDeleteResponse> {
+  return request<SongDeleteResponse>(`/api/v1/songs/${trackId}?expected_revision=${requireRevision(revision)}`, { method: 'DELETE' })
 }
 
 export function validateBeatmap(body: ValidateBeatmapRequest): Promise<ValidateBeatmapResponse> {
@@ -400,10 +353,11 @@ export interface DescribedError {
   message: string
   lines: string[]
   status: number
+  stale?: boolean
 }
 
 /** Turn an ApiError (incl. FastAPI 422 lists) into a headline + detail lines. */
-export function describeError(e: unknown, fallback = '操作失败'): DescribedError {
+export function describeError(e: unknown, fallback = '操作失败', expected?: number | null): DescribedError {
   if (!(e instanceof ApiError)) return { message: fallback, lines: [], status: -1 }
   let lines: string[] = []
   if (e.detail.startsWith('[')) {
@@ -430,10 +384,12 @@ export function describeError(e: unknown, fallback = '操作失败'): DescribedE
       .filter(Boolean)
   }
   let message = e.message
-  if (e.status === 409) message = `冲突：${e.message}`
+  const current = staleRevision(e)
+  if (current !== null) message = `版本冲突：编辑基准 ${expected ?? '未知'}，当前版本 ${current}。请刷新并核对后重试。`
+  else if (e.status === 409) message = `操作受阻：${e.message}`
   else if (e.status === 422) message = '校验未通过'
   else if (e.status === 503) message = `服务不可用：${e.message}`
-  return { message, lines, status: e.status }
+  return { message, lines, status: e.status, stale: current !== null }
 }
 
 export const MEMBER_CATEGORIES: { value: number; label: string }[] = [

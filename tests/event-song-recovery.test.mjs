@@ -27,7 +27,7 @@ async function waitFor(condition) {
   assert.fail('Timed out waiting for the editor')
 }
 
-function editorHarness(t, { saved, tracks, loadTracks, loadTrackDetail, memberService: customMemberService, jpRewards = {} }) {
+function editorHarness(t, { saved, tracks, loadTracks, loadTrackDetail, deployment, memberService: customMemberService, jpRewards = {} }) {
   const originals = {
     document: globalThis.document, window: globalThis.window,
     location: globalThis.location, indexedDB: globalThis.indexedDB,
@@ -68,9 +68,10 @@ function editorHarness(t, { saved, tracks, loadTracks, loadTrackDetail, memberSe
                 return {
                   get() {
                     const operation = { result: structuredClone(stored) }
-                    queueMicrotask(() => transaction.oncomplete())
+                    queueMicrotask(() => { operation.onsuccess?.(); transaction.oncomplete() })
                     return operation
                   },
+                  openCursor() { const operation = { result: null }; queueMicrotask(() => operation.onsuccess?.()); return operation },
                   put(record) {
                     stored = structuredClone(record)
                     const operation = { result: undefined }
@@ -90,14 +91,13 @@ function editorHarness(t, { saved, tracks, loadTracks, loadTrackDetail, memberSe
   }
 
   const snapshot = {
-    base_commit_sha: null,
-    target: { repo: 'owner/static', branch: 'main', path: 'events/config.json' },
+    revision: 0,
     document: { schema_version: 1, base_client_version: '59.4', templates: {}, events: {} },
-    jpRewards, prizes: [], write_configured: false,
+    jpRewards, prizes: [],
     ...(tracks ? { tracks } : {}),
   }
   const memberService = customMemberService || { peopleCount: 0, getCard() {}, async ensureCards() { return [] }, previewUrl() {} }
-  const api = { async loadItems() { return [] }, loadTracks, loadTrackDetail }
+  const api = { async loadItems() { return [] }, loadTracks, loadTrackDetail, deployment }
   mountEditor(root, snapshot, memberService, {}, api, () => '', () => {})
   return {
     html: () => created[0].innerHTML,
@@ -117,6 +117,20 @@ function editorHarness(t, { saved, tracks, loadTracks, loadTrackDetail, memberSe
     },
   }
 }
+
+test('reopened event drafts retain their captured revision across status refreshes', async t => {
+  const saved = {
+    rev: 2, step: 0, eventId: 'd'.repeat(32), eventBase: null, globalRevision: 1, art: [],
+    data: { k: 0, art: [null, null], name: 'Retained draft', focus: [], songs: [], multi: true,
+      files: {}, rows: [], times: ['2027-01-02T16:00', '2027-01-09T15:00', '2027-01-09T15:10', '2027-01-16T15:00'] },
+  }
+  const editor = editorHarness(t, { saved, loadTracks: async () => [],
+    deployment: async () => ({ revision: 5, pending_apply: true, dirty_domains: ['events'], entries: {}, installed: {} }) })
+  await waitFor(() => /版本 1/.test(editor.html()))
+  await editor.click('refresh-deployment')
+  assert.match(editor.html(), /版本 1/)
+  assert.match(editor.html(), /Retained draft|继续草稿/)
+})
 
 test('browser draft restores before song requests finish and retries legacy references without losing edits', async t => {
   const firstRequest = deferred(), retryRequest = deferred()

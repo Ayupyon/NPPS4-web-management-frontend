@@ -21,14 +21,24 @@ export function setUnauthorizedHandler(h: UnauthorizedHandler) {
 }
 
 const MUTATING = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
+const mutationListeners = new Set<() => void>()
+export function subscribeMutations(listener: () => void) {
+  mutationListeners.add(listener)
+  return () => { mutationListeners.delete(listener) }
+}
+function notifyMutation(path: string, method: string) {
+  if (MUTATING.has(method) && !path.startsWith('/api/v1/auth/') && !path.endsWith('/validate-beatmap')) {
+    for (const listener of mutationListeners) listener()
+  }
+}
 
 function friendly(status: number, detail: string, retryAfter: number | null, path = ''): string {
-  // Song / item / assets endpoints use 503 for "GitHub write access not configured" or unavailable local data.
+  // Catalog endpoints use 503 for unavailable local data.
   if (
     status === 503 &&
-    ['/api/v1/songs', '/api/v1/items', '/api/v1/assets', '/api/v1/members', '/api/v1/events'].some(prefix => path.startsWith(prefix))
+    ['/api/v1/songs', '/api/v1/items', '/api/v1/overlays', '/api/v1/members', '/api/v1/events'].some(prefix => path.startsWith(prefix))
   ) {
-    return detail || '服务暂不可用（GitHub 写入或本地数据可能尚未配置）'
+    return detail || '服务暂不可用，请检查本地数据'
   }
   if (status === 429) return `登录尝试过多，请${retryAfter ? ` ${retryAfter} 秒后` : '稍后'}再试`
   if (status === 503) return '服务端尚未配置管理员密码（请运行 scripts/set_admin_password.py）'
@@ -57,8 +67,10 @@ export async function request<T>(
     resp = await fetch(path, { method, headers, body, credentials: 'include', signal: opts.signal })
   } catch (error) {
     if (opts.signal?.aborted) throw error
+    notifyMutation(path, method)
     throw new ApiError('无法连接到管理 API，请确认服务已启动', 0)
   }
+  notifyMutation(path, method)
   if (!resp.ok) {
     let detail = ''
     let bodyJson: unknown = null
@@ -98,7 +110,7 @@ export async function downloadCsv(path: string, fallbackName: string): Promise<v
       /* ignore */
     }
     if (resp.status === 401 && onUnauthorized) onUnauthorized()
-    throw new ApiError(friendly(resp.status, detail, null), resp.status)
+    throw new ApiError(friendly(resp.status, detail, null, path), resp.status, null, detail)
   }
   const blob = await resp.blob()
   const cd = resp.headers.get('Content-Disposition') ?? ''

@@ -24,7 +24,6 @@ const eventRarity = ref<string>()
 const slotLabel = ref<string>()
 const error = ref('')
 const ready = ref(false)
-const readOnly = ref(false)
 const files = import.meta.glob<string>('../events/imports/*', { eager: true, query: '?url', import: 'default' })
 const downloads = Object.fromEntries(Object.entries(files).map(([path, url]) => [path.split('/').pop()!, url]))
 let pick: (id: number) => void
@@ -101,7 +100,6 @@ async function load() {
   try {
     const snapshot = await api.loadEvents()
     if (!host.value) return
-    readOnly.value = !snapshot.write_configured
     // Keep the standalone editor's styles isolated. The slotted member picker uses the app theme.
     const shadow = host.value.shadowRoot ?? host.value.attachShadow({ mode: 'open' })
     const style = document.createElement('style')
@@ -115,7 +113,7 @@ async function load() {
     if (e instanceof ApiError && e.status === 404 && e.detail === 'Not Found') {
       error.value = '当前管理 API 没有活动接口，请检查服务端版本和 /api 代理。'
     } else if (e instanceof ApiError && e.status === 503 && e.detail.includes('events/')) {
-      error.value = '服务端无法读取活动配置或奖励表，请核对静态资源仓库的分支、文件和读取权限。' + e.detail
+      error.value = '服务端无法读取本地活动配置或奖励表。' + e.detail
     } else {
       error.value = e instanceof Error ? e.message : '无法加载活动配置'
     }
@@ -130,9 +128,6 @@ onMounted(load)
       {{ error }} <button class="button is-small" @click="load">重新加载</button>
     </div>
     <progress v-else-if="!ready" class="progress is-primary" aria-label="加载活动配置" />
-    <div v-else-if="readOnly" class="notification is-warning is-light" role="status">
-      服务端尚未配置静态仓库写入凭据。可以查看活动或保存本机草稿。
-    </div>
     <section ref="host" aria-label="活动配置">
       <KeepAlive>
         <MemberWorkspace v-if="index && focus" ref="directory" v-model:language="language"

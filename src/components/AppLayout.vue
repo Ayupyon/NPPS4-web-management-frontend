@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
+import OverlayBar from './OverlayBar.vue'
 
 withDefaults(defineProps<{ containerClass?: string }>(), { containerClass: 'is-max-widescreen' })
 
@@ -59,6 +60,7 @@ const onMembers = computed(() => route.path.startsWith('/members'))
 
   <main class="section" :class="{ 'members-section': onMembers }" style="padding-top: 1.5rem">
     <div class="container" :class="containerClass">
+      <OverlayBar />
       <slot />
     </div>
   </main>

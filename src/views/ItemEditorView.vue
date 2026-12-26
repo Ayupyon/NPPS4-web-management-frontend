@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import AppLayout from '../components/AppLayout.vue'
-import AssetsSyncBar from '../components/AssetsSyncBar.vue'
+import { getOverlayStatus, requireRevision } from '../api/overlays'
 import ItemCard, { type ItemCardData } from '../components/ItemCard.vue'
 import ItemDeleteModal from '../components/ItemDeleteModal.vue'
 import { describeError } from '../api/songs'
@@ -65,7 +65,7 @@ const loading = ref(true)
 const loadError = ref('')
 const draft = ref<ItemDocument | null>(null)
 const detailMeta = ref<ItemDetail | null>(null)
-const baseSha = ref<string | null>(null)
+const editRevision = ref<number | null>(null)
 const usageStats = ref<UsageStats | null>(null)
 const serverAssetPreviews = ref<Record<string, string>>({})
 /** Overrides loaded from the server for this item (baseline for asset reconciliation). */
@@ -83,15 +83,13 @@ const draftToken = ref(generateDraftToken())
 const rawNumericText = reactive<Record<string, string>>({})
 const invalidNumericFields = reactive<Record<string, string>>({})
 
-const commitMessage = ref('')
 const assetError = ref('')
 const saving = ref(false)
 const restoring = ref(false)
 const readingFilesCount = ref(0)
 const saveProblems = ref<string[]>([])
-const saveError = ref<{ message: string; lines: string[]; status: number } | null>(null)
+const saveError = ref<{ message: string; lines: string[]; status: number; stale?: boolean } | null>(null)
 const savedMessage = ref('')
-const syncBar = ref<InstanceType<typeof AssetsSyncBar> | null>(null)
 const baselineSnapshot = ref('')
 const slotReadGen = new Map<string, number>()
 let forceLeave = false
@@ -157,7 +155,6 @@ function resetTransient() {
   saveError.value = null
   saveProblems.value = []
   savedMessage.value = ''
-  commitMessage.value = ''
 }
 
 function initOpenSubtables(doc: ItemDocument) {
@@ -186,7 +183,8 @@ async function load() {
       const blank = createBlankDocument(kind.value)
       draft.value = blank
       detailMeta.value = null
-      baseSha.value = null
+      editRevision.value = requireRevision((await getOverlayStatus()).revision)
+      if (my !== draftGen) return
       usageStats.value = null
       serverAssetPreviews.value = {}
       originalServerOverrides.value = {}
@@ -194,7 +192,7 @@ async function load() {
     } else if (!routeItemIdParsed.value || !routeItemIdParsed.value.ok) {
       draft.value = null
       detailMeta.value = null
-      baseSha.value = null
+      editRevision.value = null
       usageStats.value = null
       serverAssetPreviews.value = {}
       loadError.value = routeItemIdParsed.value?.error ?? '无效的道具 ID 参数'
@@ -204,7 +202,7 @@ async function load() {
       const doc = extractItemDocument(d)
       draft.value = doc
       detailMeta.value = d
-      baseSha.value = d.base_commit_sha
+      editRevision.value = requireRevision(d.revision)
       usageStats.value = d.usage_stats
       const safePreviews: Record<string, string> = {}
       for (const [k, url] of Object.entries(d.asset_previews ?? {})) {
@@ -614,9 +612,9 @@ async function submit() {
   saveProblems.value = problems
   if (saveProblems.value.length > 0) return
 
-  if (!isNew.value && !baseSha.value) {
+  if (editRevision.value === null) {
     saveError.value = {
-      message: '缺少仓库提交基准 (base_commit_sha)，请确认 GitHub 写入已配置并刷新页面重试。',
+      message: '缺少覆盖版本，请重新加载。',
       lines: [],
       status: 422,
     }
@@ -633,10 +631,7 @@ async function submit() {
 
     const payload = {
       document: doc,
-      base_commit_sha: baseSha.value ?? undefined,
-      commit_message:
-        commitMessage.value.trim() ||
-        (isNew.value ? `feat(items): create custom ${kind.value} item` : `feat(items): update ${kind.value} ${itemIdParam.value}`),
+      expected_revision: requireRevision(editRevision.value),
       asset_uploads: Object.keys(assetUploads).length ? assetUploads : undefined,
       asset_deletes: assetDeletes.length ? assetDeletes : undefined,
     }
@@ -646,19 +641,18 @@ async function submit() {
       : await updateItem(kind.value, itemIdParam.value!, payload)
     if (gen !== draftGen || mut !== mutationGen) return
 
-    syncBar.value?.notifyChanged()
     if (isNew.value) {
       forceLeave = true
       await router.replace(`/items/${res.kind}/${res.item_id}`)
       forceLeave = false
-      savedMessage.value = `已创建自制道具 #${res.item_id}，提交 ${res.commit_sha.slice(0, 8)}。`
+      savedMessage.value = `已创建自制道具 #${res.item_id}，待应用版本 ${res.revision}。`
     } else {
       await load()
-      savedMessage.value = `已保存道具 #${res.item_id}，提交 ${res.commit_sha.slice(0, 8)}，稍后同步到服务器。`
+      savedMessage.value = `已保存道具 #${res.item_id}，待应用版本 ${res.revision}。`
     }
   } catch (e) {
     if (gen !== draftGen || mut !== mutationGen) return
-    saveError.value = describeError(e, '保存道具失败')
+    saveError.value = describeError(e, '保存道具失败', editRevision.value)
   } finally {
     if (mut === mutationGen) saving.value = false
   }
@@ -666,8 +660,8 @@ async function submit() {
 
 async function restoreOfficial() {
   if (!isOfficial.value || itemIdParam.value === null || restoring.value || saving.value) return
-  if (!baseSha.value) {
-    saveError.value = { message: '缺少仓库提交基准 (base_commit_sha)，无法还原。', lines: [], status: 422 }
+  if (editRevision.value === null) {
+    saveError.value = { message: '缺少覆盖版本，无法还原。', lines: [], status: 422 }
     return
   }
   const dirtyHint = isDirty.value ? '当前未保存的草稿更改也会一并丢弃。' : ''
@@ -684,14 +678,13 @@ async function restoreOfficial() {
   saveError.value = null
   savedMessage.value = ''
   try {
-    const r = await restoreItem(kind.value, itemIdParam.value, { base_commit_sha: baseSha.value })
+    const r = await restoreItem(kind.value, itemIdParam.value, { expected_revision: requireRevision(editRevision.value) })
     if (gen !== draftGen || mut !== mutationGen) return
-    syncBar.value?.notifyChanged()
     await load()
-    savedMessage.value = `已还原官方道具 #${r.item_id} 基线，提交 ${r.commit_sha.slice(0, 8)}。`
+    savedMessage.value = `已还原官方道具 #${r.item_id} 基线，待应用版本 ${r.revision}。`
   } catch (e) {
     if (gen !== draftGen || mut !== mutationGen) return
-    saveError.value = describeError(e, '还原官方基线失败')
+    saveError.value = describeError(e, '还原官方基线失败', editRevision.value)
   } finally {
     if (mut === mutationGen) restoring.value = false
   }
@@ -702,21 +695,19 @@ function openDeleteModal() {
   showDeleteModal.value = true
 }
 
-function onModalChanged(p: { action: 'archived' | 'unarchived' | 'deleted'; itemId: number; commitSha: string }) {
-  syncBar.value?.notifyChanged()
+function onModalChanged(p: { action: 'archived' | 'unarchived' | 'deleted'; itemId: number; revision: number }) {
   if (p.action === 'deleted') {
     forceLeave = true
     void router.push('/items')
   } else {
     void load()
-    savedMessage.value = `道具 #${p.itemId} 已${p.action === 'archived' ? '归档' : '取消归档'}，提交 ${p.commitSha.slice(0, 8)}。`
+    savedMessage.value = `道具 #${p.itemId} 已${p.action === 'archived' ? '归档' : '取消归档'}，待应用版本 ${p.revision}。`
   }
 }
 </script>
 
 <template>
   <AppLayout>
-    <AssetsSyncBar ref="syncBar" />
 
     <div class="is-flex is-flex-wrap-wrap is-align-items-center is-justify-content-space-between mb-4" style="gap: 0.75rem">
       <div class="is-flex is-align-items-center is-flex-wrap-wrap" style="gap: 0.5rem">
@@ -1649,6 +1640,7 @@ function onModalChanged(p: { action: 'archived' | 'unarchived' | 'deleted'; item
 
       <div v-if="saveError" class="notification is-danger is-light py-2 mt-3">
         <p class="has-text-weight-bold is-size-7">{{ saveError.message }}</p>
+        <button v-if="saveError.stale" class="button is-small is-danger mt-1" @click="load">重新载入最新版本（丢弃本地修改）</button>
         <ul v-if="saveError.lines.length" class="is-size-7 mt-1" style="list-style: disc; padding-left: 1.2rem">
           <li v-for="(l, i) in saveError.lines" :key="i">{{ l }}</li>
         </ul>
@@ -1657,14 +1649,6 @@ function onModalChanged(p: { action: 'archived' | 'unarchived' | 'deleted'; item
       <!-- Sticky Save Bar -->
       <div class="sticky-save-bar">
         <div class="is-flex is-flex-wrap-wrap is-align-items-center" style="gap: 0.65rem">
-          <input
-            v-model="commitMessage"
-            class="input is-small"
-            style="max-width: 340px"
-            :disabled="saving || restoring"
-            aria-label="提交说明"
-            placeholder="提交说明（可选，默认 feat(items): update item）"
-          />
           <span v-if="readingFilesCount > 0" class="tag is-info is-light">正在读取 PNG…</span>
           <span v-else-if="isDirty" class="tag is-warning is-light">有未保存的更改</span>
           <span v-else class="tag is-light">未修改</span>
@@ -1678,7 +1662,7 @@ function onModalChanged(p: { action: 'archived' | 'unarchived' | 'deleted'; item
               :disabled="saving || restoring || readingFilesCount > 0"
               @click="submit"
             >
-              {{ isNew ? '创建并提交到 GitHub' : '保存并提交到 GitHub' }}
+              {{ isNew ? '创建待应用变更' : '保存待应用变更' }}
             </button>
           </div>
         </div>

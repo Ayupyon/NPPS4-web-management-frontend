@@ -7,7 +7,7 @@ import {
   loadOverride, memberDestination, readOverrideSnapshot, saveOverride, writableSnapshot,
   type MemberOverride, type OverrideReadSnapshot, type OverrideSnapshot,
 } from '../api/members'
-import PendingDeployment from '../components/PendingDeployment.vue'
+import { staleRevision, validRevision } from '../api/overlays'
 import { cardLevelCap, effects, number, statsAt, triggers, type Card, type Catalog } from './catalog'
 import {
   attributes, changedSkillFields, draftKey, editableFields, evaluateEdits, previewEdits, skillScope,
@@ -81,6 +81,8 @@ const storageError = ref<'read' | 'write' | 'sync'>()
 const saved = ref<Changes>({})
 const cleared = ref(false)
 const localRaw = ref<string | null>(null)
+const draftVersionKey = (id: number) => draftKey(id) + '.revision'
+const draftRevision = ref<number | null>(null)
 const repository = shallowRef<OverrideSnapshot>()
 const loading = ref(false)
 const publishing = ref(false)
@@ -95,6 +97,9 @@ const remoteRecord = computed(() => {
 })
 try {
   localRaw.value = localStorage.getItem(draftKey(card.id))
+  const revisionText = localStorage.getItem(draftVersionKey(card.id))
+  const revision = revisionText === null ? null : Number(revisionText)
+  draftRevision.value = validRevision(revision) ? revision : null
   const record = library.decode(card,localRaw.value)
   settings.value = restoreGrowth(record.growth, settings.value)
   savedSid.value = templateSid.value = record.sid
@@ -179,8 +184,8 @@ function tabCount(id: Group) {
 const status = computed(() => {
   if (invalid.value) return t('请检查输入')
   if (dirty.value) return t('有未保存的更改')
-  if (fromRepository.value && remoteDirty.value) return props.l.tr('请核对仓库值','保存値の確認','Review repository values')
-  if (fromRepository.value) return remoteRecord.value ? props.l.tr('仓库配置','リポジトリ設定','Repository settings') : t('主数据 59.4')
+  if (fromRepository.value && remoteDirty.value) return props.l.tr('请核对已保存值','保存値の確認','Review repository values')
+  if (fromRepository.value) return remoteRecord.value ? props.l.tr('已保存配置','リポジトリ設定','Repository settings') : t('主数据 59.4')
   if (savedCount.value) return t('已保存至本机') + ' · ' + props.l.count(savedCount.value)
   if (cleared.value) return t('已恢复原值')
   return changeCount.value ? t('已保存至本机') : t('主数据 59.4')
@@ -235,9 +240,10 @@ function loadRecord(raw: string | null, remote: boolean) {
   fromRepository.value = remote
 }
 function describeError(error: unknown) {
-  if (error instanceof ApiError && error.status === 409) {
+  const current = staleRevision(error)
+  if (current !== null) {
     conflict.value = true
-    return props.l.tr('仓库已更新，输入已保留。请刷新版本并核对后再保存。','競合が発生しました。再読み込みして確認してください。','Repository changed. Refresh and review your retained edits.')
+    return `版本冲突：编辑基准 ${repository.value?.revision ?? '未知'}，当前版本 ${current}。输入已保留，请刷新并核对后再保存。`
   }
   return error instanceof Error ? error.message : t('请检查输入')
 }
@@ -252,8 +258,14 @@ async function applySnapshot(snapshot: OverrideReadSnapshot, initial: boolean) {
   restoreGrowth(record.growth, defaultGrowth(presets, cap))
   const follow = initial ? raw || !localRaw.value : fromRepository.value && !conflict.value
   repository.value = { ...snapshot, ...revision }
-  conflict.value = false
-  if (follow && !dirty.value && !savedCount.value && !typeDialog.value && !pending.value) {
+  if (initial && localRaw.value) {
+    conflict.value = draftRevision.value === null || draftRevision.value !== snapshot.revision
+    if (conflict.value) repositoryError.value = `本机草稿基准 ${draftRevision.value ?? '未知'}，当前版本 ${snapshot.revision}。请刷新并复核后保存。`
+  } else {
+    draftRevision.value = snapshot.revision
+    conflict.value = false
+  }
+  if (follow && !conflict.value && !dirty.value && !savedCount.value && !typeDialog.value && !pending.value) {
     loadRecord(remoteRecord.value, true)
   }
 }
@@ -266,6 +278,7 @@ async function applyInitialSnapshot(snapshot: OverrideReadSnapshot) {
   }
 }
 async function refresh(initial = false) {
+  if (!initial && conflict.value && !window.confirm('保留当前输入并载入最新覆盖版本？请重新核对后再保存。')) return
   loading.value = true
   repositoryError.value = ''
   success.value = ''
@@ -299,9 +312,9 @@ async function reviewRepository() {
         scope.value.cards.filter(r => r.id !== card.id).map(r => loadOverride(r.id))
       )
       for (const peer of peers) {
-        if (peer.base_commit_sha !== repository.value.base_commit_sha) {
+        if (peer.revision !== repository.value.revision) {
           conflict.value = true
-          repositoryError.value = describeError(new ApiError('', 409))
+          repositoryError.value = `同组数据版本已变化：编辑基准 ${repository.value.revision}，当前版本 ${peer.revision}。请刷新并核对。`
           return
         }
         if (peer.record) entries[peer.record.unitId] = peer.record
@@ -342,16 +355,18 @@ async function publish(plan: Plan) {
   try {
     const record = plan.source ? JSON.parse(plan.source) : { unitId: card.id, changes: {} }
     const ids = plan.cards.length > 1 ? plan.cards.map(c => c.id) : []
-    const next = await saveOverride(repository.value.base_commit_sha, record, ids)
+    if (!validRevision(draftRevision.value)) throw Error('缺少草稿版本，请刷新并复核。')
+    const next = await saveOverride(draftRevision.value, record, ids)
     if (props.index) forgetDetail(props.index, card.id)
     repository.value = { ...next, original_peer_ids: peerIds.value }
+    draftRevision.value = next.revision
     savedSid.value = templateSid.value
     saved.value = { ...result.value.changes }
     savedGrowth.value = growthSnapshot.value
     fromRepository.value = true
     syncSkills.value = false
     remembered.clear()
-    success.value = props.l.tr('覆盖配置已写入仓库','保存しました','Overrides committed') + ' · ' + next.base_commit_sha.slice(0, 8)
+    success.value = '覆盖配置已保存为待应用变更 · 版本 ' + next.revision
   } catch (error) { repositoryError.value = describeError(error) }
   finally {
     publishing.value = false
@@ -376,7 +391,16 @@ function save() {
 function finishSave(plan?: Plan) {
   try {
     const batch = plan ?? prepare(false)
+    const previousDrafts = new Map(batch.cards.map(c => [c.id, localStorage.getItem(draftKey(c.id))]))
     batch.apply()
+    for (const target of batch.cards) {
+      const key = draftVersionKey(target.id)
+      if (!localStorage.getItem(draftKey(target.id))) localStorage.removeItem(key)
+      else if (target.id === card.id || !previousDrafts.get(target.id)) {
+        if (validRevision(draftRevision.value)) localStorage.setItem(key, String(draftRevision.value))
+        else localStorage.removeItem(key)
+      }
+    }
     localRaw.value = batch.source
     fromRepository.value = false
     savedSid.value = templateSid.value
@@ -565,16 +589,15 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
       <section class="panel-card repository" id="memberOverrides" :aria-busy="loading || publishing">
         <div class="line">
           <b>{{l.tr('覆盖配置','上書き設定','Overrides')}}</b>
-          <span v-if="repository" class="tag is-light">{{repository.base_commit_sha.slice(0, 8)}}</span>
+          <span v-if="repository" class="tag is-light">{{repository.revision}}</span>
           <span v-if="repository" class="muted">{{remoteRecord ? l.tr('已配置','設定済み','Configured') : l.tr('原版','オリジナル','Original')}}</span>
           <button id="refreshOverrides" class="button is-small is-light ml-auto" :disabled="loading || publishing" @click="refresh()">
             {{l.tr('刷新版本','更新','Refresh')}}</button>
         </div>
-        <PendingDeployment class="mt-2" module="units" :draft="hasLocal || localDirty" :committed="repository?.base_commit_sha" />
-        <p class="muted mt-2">{{l.tr('草稿保存在本机。覆盖配置写入 static-resources，原版图鉴保持不变。','下書きは端末内、上書き設定は static-resources に保存されます。','Drafts stay on this device. Overrides go to static-resources.')}}</p>
+        <p class="muted mt-2">{{l.tr('草稿保存在本机。覆盖配置保存在服务端，应用后生效。','下書きは端末内に、上書き設定はサーバーに保存されます。','Drafts stay on this device. Saved overrides take effect after Apply.')}}</p>
         <div class="line mt-2" v-if="repository && (remoteDirty || (hasLocal && localDirty))">
           <button v-if="remoteDirty" class="button is-small is-light" id="loadRepository" @click="loadRecord(remoteRecord,true)">
-            {{l.tr('载入仓库值','保存済み設定を読む','Load repository values')}}</button>
+            {{l.tr('载入已保存值','保存済み設定を読む','Load repository values')}}</button>
           <button v-if="hasLocal && localDirty" class="button is-small is-light" id="loadLocal" @click="loadRecord(localRaw,false)">
             {{l.tr('载入本地草稿','下書きを読む','Load local draft')}}</button>
         </div>
@@ -614,9 +637,9 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
       </div>
       <p class="muted mb-2">{{ l.skill(card) || t('无技能') }} · ID {{ card.sid ?? '—' }} · {{ scopeLabel }}</p>
       <div v-if="confirmRepository" class="repository-note">
-        <b class="member-destination">{{memberDestination(repository, 'units/overrides/' + card.id + '/override.json')}}</b>
+        <b class="member-destination">{{memberDestination(repository)}}</b>
         <p>{{pending.source ? l.tr('更新本卡完整配置，保留其他卡独立属性。','この部員の設定を更新します。','Replace this card’s configuration.') : l.tr('移除此卡的覆盖配置，恢复原版。','設定を削除して元に戻します。','Remove this override and restore original values.')}}</p>
-        <p>{{l.tr('提交到仓库，不会直接修改游戏数据库。','ゲームデータは直接変更されません。','This commit does not directly update game databases.')}}</p>
+        <p>{{l.tr('保存后需在顶部应用变更，不会直接修改玩家数据库。','保存後に変更を適用してください。','Apply the saved changes from the status bar.')}}</p>
       </div>
       <SkillTargets :cards="pending.cards" :l="l" :overwrites="pending.overwrites" />
       <p v-if="pending.overwrites.size" class="has-text-danger mt-2">

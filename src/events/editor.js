@@ -3,9 +3,12 @@ import { imageChanges, matchesRevision, resolveRewards, restoreEvent, sharedEven
 
 // The Vue route owns the authenticated session, catalogs and slotted member workspace.
 export function mountEditor(root, snapshot, memberService, rewardDownloads, api, cover, showMembers) {
-let {base_commit_sha:head, document:shared}=snapshot
-const destination=snapshot.target||{repo:'static-resources',branch:'main',path:'events/config.json'}
-const targetLabel=destination.repo+' / '+destination.branch+' / '+destination.path
+let {revision:head, document:shared}=snapshot
+const targetLabel='本地覆盖'
+const validRevision=value=>Number.isSafeInteger(value)&&value>=0
+const templateRevisions=Object.create(null)
+let ruleRevision=head
+let templateCatalogRevision=head,ruleBaseSnapshot=null,ruleNeedsReview=false,ruleLoadSeq=0
 const dailyTracks=new Set()
 const trackImages=Object.create(null)
 let tracks=[]
@@ -275,7 +278,7 @@ const row=(g,a,b,p,n)=>[g,String(a),String(b),canonicalPrize(p),String(n)]
 const defaults=k=>({k,...(k===1?{song_pool_mode:'phased'}:{}),team:1,art:[null,null],name:'',focus:[],songs:[],multi:true,files:{},rows:[],times:['2027-01-02T16:00','2027-01-09T15:00','2027-01-09T15:10','2027-01-16T15:00']})
 let data=defaults(0),step=0,draft=null,rev=0,finished=false,msg='',pending=null
 const same=()=>eventId===draftEventId&&JSON.stringify(data)===JSON.stringify(draft)
-const stateText=()=>finished?'活动配置已提交':rev?'草稿 v'+rev+(!same()?' · 有未保存的修改':draftMessage.startsWith('本机存储不可用')?' · 仅当前页面':draftMessage==='正在保存…'?' · 正在保存…':' · 已保存'):'尚未保存'
+const stateText=()=>finished?'活动配置已保存为待应用变更':rev?'草稿 v'+rev+(!same()?' · 有未保存的修改':draftMessage.startsWith('本机存储不可用')?' · 仅当前页面':draftMessage==='正在保存…'?' · 正在保存…':' · 已保存'):'尚未保存'
 
 function store(){
  if(draftMessage==='已保存到本机'&&!same()){draftMessage='';updateSaveLabel()}
@@ -1158,7 +1161,7 @@ function summary(){
  const problems=issues()
  const group=(i,name,content)=>`<section class="summary reviewSection"><div class="flex between"><h3>${ico(sectionIcons[i],17)}${name}</h3>${step===6?btn('edit'+i,'修改','link'):''}</div>${content}</section>`
  const dates=times().map(i=>`<div><small>${labels[i]}${auto(i)?' · 自动':''}</small><b>${esc(format(data.times[i]))}</b></div>`).join('')
- const basic=`<div class="reviewMeta"><div><small>活动类型</small><b>${kinds[data.k][1]}</b></div><div><small>活动团体</small><b>${teamNames[eventTeam()]}</b></div><div><small>写入仓库</small><b>${esc(destination.repo+' / '+destination.branch)}</b></div></div>`
+ const basic=`<div class="reviewMeta"><div><small>活动类型</small><b>${kinds[data.k][1]}</b></div><div><small>活动团体</small><b>${teamNames[eventTeam()]}</b></div><div><small>保存位置</small><b>本地覆盖</b></div></div>`
  return `<div class="reviewPanel">${step===6?missingSections(problems):''}
  ${group(0,'活动类型',basic)}
  ${group(2,'配置曲目 · '+songCount(),reviewSongs())}
@@ -1223,6 +1226,7 @@ const policySource=r=>jpReference(r)&&r.v===1?'第 '+jpReference(r).num+' 期':'
 const policyDescription=r=>r.name+' · '+(isBuiltin(r.id)?'日服 ':'自定义 ')+policySource(r)
 const ruleChoices=t=>[...basicChoices(t.rows.map(r=>r[3])),...Array.from({length:slotCount(t)},(_,i)=>['s'+(i+1),'焦点卡'+(i+1)+(policyTypes[t.variant][4]?' · '+policyTypes[t.variant][4]:'')]),...Object.entries(bonusSlots).filter(()=>t.variant!==9).map(([p,[label]])=>[p,label])]
 async function policySave(){
+ if(ruleNeedsReview){msg='模板详情未完成复核，请先复核覆盖版本。';return false}
  const error=policyError(rule)
  if(error){msg=error;return false}
  if(!ruleDirty()){branchNote='模板已保存';return true}
@@ -1230,7 +1234,7 @@ async function policySave(){
  template.name=template.name.trim();template.note=template.note.trim()
  template.v=(byPolicy(template.k,template.id)?.v||0)+1
  template.rows.sort((a,b)=>a[0]-b[0]||+a[1]-b[1])
- if(!await commit(()=>api.saveTemplate(head,template),'奖励模板「'+template.name+'」'))return false
+ if(!await commit(()=>api.saveTemplate(ruleRevision,template),'奖励模板「'+template.name+'」','templates',template.id,ruleRevision))return false
  rule=structuredClone(policyBank[template.id])
  branchNote='已保存「'+rule.name+'」v'+rule.v+'。已有活动的奖励保持不变。'
  return true
@@ -1289,20 +1293,28 @@ async function ensureTemplate(t){
   if(ex){policyBank[t.id]={...t,rows:ex.rows};return policyBank[t.id]}
  }
  const res=await api.templateDetail(t.id)
- if(res.base_commit_sha)head=res.base_commit_sha
+ templateRevisions[t.id]=res.revision
  policyBank[t.id]=res.document
  return res.document
 }
-async function openRule(t){
+async function openRule(t,revisionOverride){
+ const ticket=++ruleLoadSeq
  const initial=Array.isArray(t.rows)?t:isBuiltin(t.id)&&t.v===1?(ex=>ex?{...t,rows:ex.rows}:{...t,rows:[]})(policyExample(t.k,t.variant)):{...t,rows:[]}
- const snapshot=JSON.stringify(initial)
- rule=structuredClone(initial);ruleTab=0;batch=null;page=0;waitingAction=null
+ const initialText=JSON.stringify(initial)
+ rule=structuredClone(initial);ruleRevision=revisionOverride??templateRevisions[t.id]??templateCatalogRevision
+ ruleBaseSnapshot=shared.templates[t.id]&&Array.isArray(t.rows)?structuredClone(initial):null
+ ruleNeedsReview=!!shared.templates[t.id]&&!Array.isArray(t.rows)
+ ruleTab=0;batch=null;page=0;waitingAction=null
  void ensureItems().then(()=>{if(screenMode==='policies')render()})
- if(!Array.isArray(t.rows)&&api.templateDetail){
+ if(ruleNeedsReview&&api.templateDetail){
   try{
-   const full=await ensureTemplate(t)
-   if(screenMode==='policies'&&rule?.id===t.id&&JSON.stringify(rule)===snapshot){
-    rule=structuredClone(full);render()
+   const response=await api.templateDetail(t.id)
+   if(ticket!==ruleLoadSeq)return
+   if(!validRevision(response.revision))throw Error('模板版本无效，请重新复核。')
+   const full=response.document
+   templateRevisions[t.id]=response.revision;policyBank[t.id]=full
+   if(screenMode==='policies'&&rule?.id===t.id&&JSON.stringify(rule)===initialText){
+    rule=structuredClone(full);ruleBaseSnapshot=structuredClone(full);ruleRevision=response.revision;ruleNeedsReview=false;render()
    }
   }catch(err){msg=failure(err);render()}
  }
@@ -1311,6 +1323,8 @@ function selectRuleSource(from){
  returnMode=from;screenMode='policies';branchNote='';void openRule(pickedPolicy())
 }
 function newRule(four=false){
+ if(ruleNeedsReview){msg='模板详情未完成复核，请先复核覆盖版本。';return}
+ const sourceRevision=ruleRevision
  const variant=four?2:rule.variant
  const base=four?'四人 SR':'自定义场景'
  let name=base,n=1
@@ -1319,12 +1333,13 @@ function newRule(four=false){
  if(four){
   created.note=policyTypes[2][1]
   created.rows=[row(0,25000,0,'s1',1),row(0,50000,0,'s2',1),row(1,1,10000,'s3',2),row(1,1,10000,'s4',1),row(1,10001,50000,'s3',1),row(1,10001,50000,'s4',1)]
-  openRule(created);branchNote='四人 SR 为自定义结构，请按本期需要调整示例档位。';return
+  openRule(created,sourceRevision);branchNote='四人 SR 为自定义结构，请按本期需要调整示例档位。';return
  }
- openRule(created)
+ openRule(created,sourceRevision)
  branchNote='已复制当前奖励。填写适用条件并保存后，即可在部署中选用。'
 }
 function leaveRule(target,select=false){
+ ruleLoadSeq++
  if(select&&target==='deploy'&&rule&&data.k===rule.k&&byPolicy(rule.k,rule.id))policyChoice=rule.id
  rule=null;waitingAction=null;screenMode=target;batch=null;page=0;branchNote=''
 }
@@ -1381,7 +1396,7 @@ const hubIcons=['M5 7h14v13H5zM8 4v5m8-5v5M5 11h14M9 15l2 2 4-4','M4 5h16M4 12h1
 function chrome6(){
  const home=screenMode==='home'
  return `<div class="head flex"><span class="logo">${ico(kinds[2][3])}</span><span class="brand">NPPS4</span><span class="sub">/</span>${home?'<b>活动配置</b>':btn('hub-home','活动配置','link crumb')+'<span class="sub">/</span><b>'+policyHeading()+'</b>'}
- <span class="env">●　${esc(destination.repo+' / '+destination.branch)} · ${esc((head||'').slice(0,8)||'本地摘要')}</span>
+ <span class="env">●　本地覆盖 · 版本 ${esc(String(head??'未知'))}</span> ${btn('review-revision','复核覆盖版本','link')}
  ${screenMode==='deploy'&&!finished&&!editor&&atlas===null&&!batch&&!itemPick&&groupOpen===null&&!policyReview?btn('hub-open',ico(hubIcons[1],15)+' 更改活动模板','editorLink'):''}
  ${canSave()?'<div class="saveResult"><span id="draftResult" role="status">'+esc(draftMessage)+'</span>'+btn('save',ico('M5 3h11l5 5v13H3V3h2M8 3v6h8V3M8 21v-8h8v8',16)+' 保存草稿','saveDraft')+'</div>':''}</div>`
 }
@@ -1644,66 +1659,91 @@ root.addEventListener('input',e=>{
 let hubKind=data.k
 policyBank=shared.templates
 const newId=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('')
-let eventId=newId(),eventBase=null,draftEventId=eventId,draftEventBase=null
-function failure(error){
- return error.status===409?'仓库版本已更新，本次未覆盖。请保存本机草稿或记下模板修改，刷新后重新核对。':error.message||'仓库操作失败'
+let eventId=newId(),eventBase=null,draftEventId=eventId,draftEventBase=null,draftGlobalRevision=head
+function failure(error,expected=head){
+ const current=error?.body?.current_revision
+ if(error?.status===409&&validRevision(current))return `版本冲突：编辑基准 ${expected??'未知'}，当前版本 ${current}。输入已保留，请刷新并重新核对。`
+ return error?.message||'本地覆盖操作失败'
 }
-async function ensureHead(){
- if(head||!api.deployment)return head
- deployment=await api.deployment()
- head=deployment.base_commit_sha
- return head
-}
-async function commit(send,label){
- if(!snapshot.write_configured){msg='服务端未配置静态仓库写入凭据，修改尚未提交。';return false}
- if(!head){
-  try{await ensureHead()}catch(error){msg=failure(error);return false}
-  if(!head){msg='服务端未配置静态仓库，无法写入配置。';return false}
- }
- if(root.inert||!window.confirm('将'+label+'写入 '+targetLabel+'？仓库内容可能公开，不会启动游戏排期。'))return false
+async function commit(send,label,kind,id,expected){
+ if(!validRevision(expected)){msg='缺少编辑基准，请先复核覆盖版本。';return false}
+ if(root.inert||!window.confirm('将'+label+'保存到本地覆盖？保存后需应用变更。'))return false
  root.inert=true
  root.setAttribute('aria-busy','true')
  try{
   const result=await send()
-  if(!result.base_commit_sha||!result.document?.events||!result.document.templates||result.target.repo!==destination.repo||result.target.branch!==destination.branch||result.target.path!==destination.path)
-   throw Error('无法确认提交结果，请刷新后核实仓库记录')
-  head=result.base_commit_sha
-  shared=result.document
-  deployment=null
-  void refreshDeployment()
+  if(!validRevision(result.revision)||!result.document)throw Error('无法确认保存结果，请刷新后核实')
+  shared[kind][id]=result.document
+  if(kind==='events')head=result.revision
+  else {ruleRevision=result.revision;templateRevisions[id]=result.revision;ruleBaseSnapshot=structuredClone(result.document)}
   policyBank=shared.templates
+  void refreshDeployment()
   return true
- }catch(error){msg=failure(error);return false}
+ }catch(error){msg=failure(error,expected);return false}
  finally{root.inert=false;root.removeAttribute('aria-busy')}
+}
+async function reviewRevision(){
+ root.inert=true
+ if(screenMode==='policies')ruleLoadSeq++
+ try{
+  const latest=await api.loadEvents()
+  if(!validRevision(latest.revision))throw Error('服务端未返回有效版本')
+  if(screenMode==='policies'&&rule){
+   let current=null
+   if(latest.document.templates[rule.id]){
+    const detail=await api.templateDetail(rule.id)
+    if(detail.revision!==latest.revision)throw Error('模板读取期间版本已变化，请重新复核。')
+    current=detail.document
+   }
+   const changed=JSON.stringify(ruleBaseSnapshot)!==JSON.stringify(current)
+   const comparison=changed?'模板内容已变化。\n原基准：'+JSON.stringify(ruleBaseSnapshot,null,2)+'\n当前保存值：'+JSON.stringify(current,null,2)
+    :'模板内容与原基准一致。'
+   if(!window.confirm(`当前覆盖版本为 ${latest.revision}。${comparison}\n保留当前输入并以此版本继续，确定吗？`))return
+   shared=latest.document;policyBank=shared.templates
+   for(const key of Object.keys(templateRevisions))delete templateRevisions[key]
+   templateCatalogRevision=latest.revision
+   if(current){policyBank[rule.id]=current;templateRevisions[rule.id]=latest.revision}
+   ruleBaseSnapshot=structuredClone(current);ruleRevision=latest.revision;ruleNeedsReview=false
+   msg='已复核模板版本，当前输入仍保留。请再次核对后保存。'
+   return
+  }
+  if(!matchesRevision(latest.document.events[eventId],eventBase)){
+   msg='该活动的已保存内容已变化。请先保存本机草稿，再重新打开活动并核对。';render();return
+  }
+  if(!window.confirm(`当前覆盖版本为 ${latest.revision}。保留当前活动输入并以此版本继续，确定吗？`))return
+  shared=latest.document;policyBank=shared.templates;head=latest.revision;templateCatalogRevision=latest.revision
+  for(const key of Object.keys(templateRevisions))delete templateRevisions[key]
+  msg='已复核覆盖版本。请再次核对输入后保存。';render()
+ }catch(error){msg=failure(error)}
+ finally{root.inert=false;render()}
 }
 async function submitEvent(){
  const event=sharedEvent(data)
  if(!matchesRevision(shared.events[eventId],eventBase)){
-  msg='此草稿对应的活动已被更新，请重新打开仓库版本后核对。';return
+  msg='此草稿对应的活动已被更新，请重新打开已保存版本后核对。';return
  }
  const artwork=specs.map((_,i)=>current(i))
  const images=imageChanges(artwork,eventBase)
  const changed=specs.filter((_,i)=>images[i]!==null).map(s=>s.title)
- const label='活动「'+event.name+'」配置'+(changed.length?'及'+changed.join('、'):'（沿用仓库图片）')
- if(await commit(()=>api.saveEvent(head,eventId,eventBase,event,images),label)){
+ const label='活动「'+event.name+'」配置'+(changed.length?'及'+changed.join('、'):'（沿用已保存图片）')
+ if(await commit(()=>api.saveEvent(head,eventId,event,images),label,'events',eventId,head)){
   eventBase=shared.events[eventId].revision
   for(const item of artwork)item.savedRevision=eventBase
   save();finished=true
  }
 }
 const releaseLabels={preview:'发布预览',publish:'发布',withdraw:'撤回',terminate:'紧急终止',archive:'归档',delete:'删除'}
-let deployment=null,filter='',releaseMessage='',syncingRelease=false
+let deployment=null,filter='',releaseMessage=''
 async function refreshDeployment(redraw=true){
  try{
   if(!api.deployment)return
   deployment=await api.deployment()
-  if(!head&&deployment.base_commit_sha)head=deployment.base_commit_sha
-  releaseMessage=head&&deployment.base_commit_sha&&deployment.base_commit_sha!==head?'仓库有更新，请先刷新页面。':''
+  releaseMessage=deployment.revision!==head?'活动编辑基准与当前覆盖版本不同，请复核后保存。':''
  }catch(error){releaseMessage=failure(error)}
  if(redraw)render()
 }
 function releaseControls(id,event){
- if(!deployment||!head||deployment.base_commit_sha!==head)return ''
+ if(!deployment||!validRevision(deployment.revision))return ''
  const entry=deployment.entries[id],active=deployment.installed[id],now=Date.now()/1000
  const status=phase(entry,now)
  const pending=entry&&entry.saved_revision!==event.revision?' · 有未发布修改':''
@@ -1714,16 +1754,18 @@ function releaseControls(id,event){
 async function releaseAction(action,id){
  root.inert=true
  try{
-  await ensureHead()
-  if(!head)throw Error('无法获取仓库版本，请刷新部署状态后重试')
+  if(!deployment||!validRevision(deployment.revision))throw Error('无法获取覆盖版本，请刷新状态后重试')
+  const actionRevision=deployment.revision
   let event=shared.events[id]
-  if((action==='preview'||action==='publish')&&(!Array.isArray(event?.times)||!Array.isArray(event?.rows))){
+  if(action==='preview'||action==='publish'){
    const detail=await api.eventDetail(id)
+   if(detail.revision!==actionRevision)throw Error('覆盖版本已变化，请刷新状态后重新预览。')
    event=shared.events[id]=detail.document
   }
   let text=releaseLabels[action]+'「'+event.name+'」'
   if(action==='preview'||action==='publish'){
-   const result=await api.eventAction(id,'preview',head)
+   const result=await api.eventAction(id,'preview',actionRevision)
+   if(result.revision!==actionRevision)throw Error('预览版本与已复核版本不同，请刷新后重试。')
    const changes=differences(result.previous,result.entry)
    text+='\nID '+result.entry.event_id+' · '+kinds[event.k][1]+' · v'+result.entry.revision+
     '\n北京时间 '+event.times.join(' → ')+'\n曲目 '+event.songs.length+' · 奖励 '+event.rows.length+
@@ -1738,12 +1780,16 @@ async function releaseAction(action,id){
   }
   if(action==='terminate')text+='\n停止新对局，保留已有成绩并进入结算。'
   if(!window.confirm(text+'\n确认继续？'))return
-  const result=await api.eventAction(id,action,head)
-  head=result.base_commit_sha
+  const result=await api.eventAction(id,action,actionRevision)
+  if(!validRevision(result.revision))throw Error('无法确认操作结果，请刷新状态核实')
   if(action==='delete')delete shared.events[id]
   await refreshDeployment()
-  releaseMessage=releaseLabels[action]+'已提交 · '+head.slice(0,8)+'，请刷新部署状态确认生效。'
- }catch(error){releaseMessage=failure(error)}
+  releaseMessage=action==='terminate'?'紧急终止已立即生效；其他排期变更仍需应用。':releaseLabels[action]+'已保存为待应用变更 · 版本 '+result.revision+'。'
+ }catch(error){
+  const reason=failure(error,deployment?.revision)
+  if(action==='terminate'){await refreshDeployment(false);releaseMessage=reason+' 紧急终止可能已保存，请核对状态后再重试。'}
+  else releaseMessage=reason
+ }
  finally{root.inert=false;render()}
 }
 async function editRules(){
@@ -1808,13 +1854,10 @@ function summaryStateText(event){
  return parts.join(' · ')
 }
 function savedEvents(){
- const mod=deployment?.modules?.events??snapshot.modules?.events
- const pendingTag=mod?.pending_deployment
-  ?'<span class="badge" role="status">待部署 · GitHub '+esc((mod.github_head_sha||'').slice(0,8)||'—')+' · 已安装 '+esc((mod.active_revision||'').slice(0,8)||'—')+'</span>'
-  :mod?.active_revision?'<small>已安装 '+esc(mod.active_revision.slice(0,8))+'</small>':''
- let html='<div class="hubbar"><h3>仓库活动</h3><small>'+esc(targetLabel)+'</small></div>'
- html+='<div class="flex">'+btn('refresh-deployment','刷新部署状态','link')+(mod?.pending_deployment&&api.syncNow?btn('sync-now',syncingRelease?'同步中…':'立即同步到服务器','link'):'')+btn('filter-events','筛选名称或状态','link')+pendingTag+'</div>'
- html+='<p aria-live="polite">'+esc(releaseMessage)+' '+esc(({checking:'部署检查中',failed:'部署失败',rolled_back:'已回滚',active:'运行正常'})[deployment?.status?.state]||'')+(deployment?.workflow?.status?' · '+esc(({queued:'等待构建',in_progress:'构建中',completed:deployment?.workflow?.conclusion==='success'?'构建完成':'构建失败',unavailable:'无法读取构建记录'})[deployment?.workflow?.status]||''):'')+'</p>'
+ let html='<div class="hubbar"><h3>已保存活动</h3><small>本地覆盖</small></div>'
+ const pendingTag=deployment?.pending_apply&&deployment.dirty_domains?.includes('events')?'<span class="badge">活动变更待应用</span>':''
+ html+='<div class="flex">'+btn('refresh-deployment','刷新状态','link')+btn('filter-events','筛选名称或状态','link')+pendingTag+'</div>'
+ html+='<p aria-live="polite">'+esc(releaseMessage)+'</p>'
  html+='<div class="scenarioQuick">'
  for(const [id,event] of Object.entries(shared.events)){
   const statusLabel=deployment?.entries[id]?phase(deployment.entries[id],Date.now()/1000):summaryStateText(event)
@@ -1823,7 +1866,7 @@ function savedEvents(){
   html+='<div class="box">'+banner
   html+=btn('open-event-'+id,esc(event.name+' · '+eventStartText(event)),'shortcut')+btn('clone-event-'+id,'复制','link')+(releaseControls(id,event)||'<div class="flex"><small>'+esc(statusLabel)+'</small></div>')+'</div>'
  }
- if(!Object.keys(shared.events).length)html+='<small>尚无已提交的活动</small>'
+ if(!Object.keys(shared.events).length)html+='<small>尚无已保存的活动</small>'
  return html+'</div>'+branchNotice()
 }
 async function loadFallbackEventBlobs(id){
@@ -1841,18 +1884,19 @@ async function loadFallbackEventBlobs(id){
  }))
 }
 async function reopen(id,clone=false){
- if(!same()&&!finished&&JSON.stringify(data)!==JSON.stringify(defaults(0))&&!window.confirm('打开仓库配置将替换当前未保存的内容，继续吗？'))return
+ if(!same()&&!finished&&JSON.stringify(data)!==JSON.stringify(defaults(0))&&!window.confirm('打开已保存配置将替换当前未保存的内容，继续吗？'))return
  root.inert=true;msg=''
  try{
   const [detail]=await Promise.all([api.eventDetail(id),ensureItems(),ensureTracks()])
-  if(detail.base_commit_sha)head=detail.base_commit_sha
+  if(!validRevision(detail.revision))throw Error('服务端未返回有效版本')
+  head=detail.revision
   const event=detail.document
   shared.events[id]=event
   await ensureSongRefs(event)
   await ensureCards(referencedCardIds(event))
   let loaded=[]
-  if(head){
-   const {images}=await api.images(id,head)
+  if(validRevision(head)){
+   const {images}=await api.images(id)
    loaded=await Promise.all(images.map(async(encoded,i)=>{
     const file=new Blob([Uint8Array.from(atob(encoded),c=>c.charCodeAt(0))],{type:'image/png'})
     const src=await createImageBitmap(file)
@@ -1885,7 +1929,7 @@ function render(){
  derive()
  const title=['选择活动类型','活动卡配置','配置活动曲目','配置活动奖励',editor?'调整裁切':atlas!==null?'底层纹理预览':'上传活动素材','设置活动时间','核对配置','提交活动配置'][step]
  const caption=['',kinds[data.k][1]+' · '+teamNames[eventTeam()],kinds[data.k][1]+' · '+teamNames[eventTeam()]+' · '+songCount(),kinds[data.k][1]+' · '+teamNames[eventTeam()]+' · '+data.rows.length+' 项奖励',editor?'等比缩放 · 锁定输出比例':atlas!==null?'透明区域自动补齐':'PNG · 每张最大 20 MiB','活动时区 UTC+8',issues().some(Boolean)?'点击配置项可继续编辑':'全部配置已通过检查','草稿 v'+rev+' · 页面预检通过'][step]
- const body=finished?`<div class="done"><b>✓</b><h2>活动配置已提交</h2><p>${esc(data.name)} · 草稿 v${rev}</p><p>活动开始　${format(data.times[0])}（UTC+8）</p><small>仅保存活动配置，未启动游戏排期或发奖。</small>${btn('new','再建一期')}</div>`:`${titleBlock(title,caption)}${[types,pickView,songsView,awards,artwork,dates,summary,summary][step]()}`
+ const body=finished?`<div class="done"><b>✓</b><h2>活动配置已保存为待应用变更</h2><p>${esc(data.name)} · 草稿 v${rev}</p><p>活动开始　${format(data.times[0])}（UTC+8）</p><small>仅保存活动配置，未启动游戏排期或发奖。</small>${btn('new','再建一期')}</div>`:`${titleBlock(title,caption)}${[types,pickView,songsView,awards,artwork,dates,summary,summary][step]()}`
  const markup=`${chrome6()}
  ${sectionTabs()}
  <div class="body">${body}<div id="notice" aria-live="polite">${msg?`<div class="box error" role="alert">${esc(msg)}</div>`:''}</div></div>
@@ -1907,7 +1951,7 @@ function render(){
   input.focus()
  }
 }
-// Manual saves use one browser-local slot per repository target. Do not replace an in-progress form on startup.
+// Keep the browser-local draft independent of the staged server data.
 const draftDB='npps4-event-draft-v1'
 let draftMessage='',savedOnPage=0,writeDraft=Promise.resolve(),draftTicket=0
 function draftTransaction(record){
@@ -1917,9 +1961,25 @@ function draftTransaction(record){
   open.onerror=()=>reject(open.error)
   open.onsuccess=()=>{
    const db=open.result,tx=db.transaction('events',record?'readwrite':'readonly')
-   const docs=tx.objectStore('events'),key=location.pathname+'|'+targetLabel
-   const operation=record?docs.put(record,key):docs.get(key)
-   tx.oncomplete=()=>{db.close();resolve(operation.result)}
+   const docs=tx.objectStore('events'),key=location.pathname+'|local'
+   let result
+   if(record)docs.put(record,key)
+   else {
+    const read=docs.get(key)
+    read.onsuccess=()=>{
+     result=read.result
+     if(result)return
+     // Earlier versions used a different suffix; recover those drafts without changing them.
+     const cursor=docs.openCursor()
+     cursor.onsuccess=()=>{
+      const row=cursor.result
+      if(!row)return
+      if(typeof row.key==='string'&&row.key.startsWith(location.pathname+'|'))result=row.value
+      else row.continue()
+     }
+    }
+   }
+   tx.oncomplete=()=>{db.close();resolve(result)}
    tx.onabort=()=>{db.close();reject(tx.error)}
   }
  })
@@ -1932,8 +1992,8 @@ function updateSaveLabel(){
 }
 function save(){
  if(!same()){draft=structuredClone(data);rev++;sweep()}
- draftEventId=eventId;draftEventBase=eventBase;savedOnPage=step
- const version=++draftTicket,record={rev,step,eventId,eventBase,data:draft,scoreMatchPools:scorePools(draft),art:[]}
+ draftEventId=eventId;draftEventBase=eventBase;draftGlobalRevision=head;savedOnPage=step
+ const version=++draftTicket,record={rev,step,eventId,eventBase,globalRevision:head,data:draft,scoreMatchPools:scorePools(draft),art:[]}
  if(draft.k===0)record.tokenCollectionCharts=draft.songs.length===1?tokenCharts(byTrack.get(draft.songs[0])):[]
  for(const [i,id] of draft.art.entries()){
   const item=artCache.get(id)
@@ -1981,10 +2041,10 @@ async function recoverLocalDraft(){
   if(rev||draft||draftTicket||finished)return
   const fresh=screenMode==='home'&&step===0&&JSON.stringify(data)===JSON.stringify(defaults(0))
   for(const item of cache)artCache.set(item.id,item)
-  draft=saved.data;draftEventId=saved.eventId||newId();draftEventBase=saved.eventBase??null;normalizeSongs(draft)
+  draft=saved.data;draftEventId=saved.eventId||newId();draftEventBase=saved.eventBase??null;draftGlobalRevision=validRevision(saved.globalRevision)?saved.globalRevision:null;normalizeSongs(draft)
   rev=saved.rev||1;savedOnPage=pages.includes(saved.step)?saved.step:0
   if(fresh){
-   eventId=draftEventId;eventBase=draftEventBase;data=structuredClone(draft);step=savedOnPage;music=initMusic();syncArt();hubKind=data.k
+   eventId=draftEventId;eventBase=draftEventBase;head=draftGlobalRevision;data=structuredClone(draft);step=savedOnPage;music=initMusic();syncArt();hubKind=data.k
    if(step>0)hydrateRecoveredEvent(data)
    render()
   }else updateSaveLabel()
@@ -2155,14 +2215,7 @@ root.addEventListener('click',async e=>{
  if(!act||reading!==null||root.inert)return
  if(act==='retry-songs')return retrySongs()
  if(act==='refresh-deployment')return refreshDeployment()
- if(act==='sync-now'&&api.syncNow){
-  if(syncingRelease)return
-  syncingRelease=true;render()
-  try{const r=await api.syncNow();releaseMessage=r.triggered?'已通知服务器同步，稍后请刷新部署状态':'服务器未接受同步请求'}
-  catch(error){releaseMessage=failure(error)}
-  finally{syncingRelease=false;render()}
-  return
- }
+ if(act==='review-revision')return reviewRevision()
  if(act.startsWith('slot-pick-')&&policyReview){
   const target=act.slice(10)
   slotPickTarget=slotPickTarget===target?null:target
@@ -2250,14 +2303,22 @@ root.addEventListener('click',async e=>{
  }else if(act==='switch'&&pending!==null)choose(pending)
  else if(act==='cancel')pending=null
  else if(act==='restore'){
-  policyChoice='';eventId=draftEventId;eventBase=draftEventBase;data=structuredClone(draft);music=initMusic();pending=null;syncArt();sweep()
+  policyChoice='';eventId=draftEventId;eventBase=draftEventBase;head=draftGlobalRevision;data=structuredClone(draft);music=initMusic();pending=null;syncArt();sweep()
   hydrateRecoveredEvent(data)
  }
  else if(pending!==null)msg='请先确认或取消切换玩法'
  else if(act==='save')return
  else if(act==='add'){page=Math.floor(rowsFor(groupOpen).length/6);data.rows.push(row(groupOpen,'',0,0,1));markEdit(groupOpen)}
  else if(act.startsWith('del')){data.rows.splice(+act.slice(3),1);markEdit(groupOpen)}
- else if(act==='new'){eventId=newId();eventBase=null;draftTicket++;draftMessage='';cardsOpen=false;itemPick=null;policyChoice='';data=defaults(data.k);step=0;music=initMusic();clearDirectory();finished=false;rev=0;draft=null;syncArt();sweep()}
+ else if(act==='new'){
+  try{
+   const latest=await api.loadEvents()
+   if(!validRevision(latest.revision))throw Error('服务端未返回有效版本')
+   shared=latest.document;policyBank=shared.templates;head=latest.revision;templateCatalogRevision=latest.revision
+   for(const key of Object.keys(templateRevisions))delete templateRevisions[key]
+   eventId=newId();eventBase=null;draftTicket++;draftMessage='';cardsOpen=false;itemPick=null;policyChoice='';data=defaults(data.k);step=0;music=initMusic();clearDirectory();finished=false;rev=0;draft=null;syncArt();sweep()
+  }catch(error){msg=failure(error)}
+ }
  else if(act==='next'&&step>=6){
   await hydrateSongState(data)
   if(issues().some(Boolean)){step=6;msg='请先完善待处理的配置'}
@@ -2296,5 +2357,6 @@ root.addEventListener('input',e=>{
 })
 render()
 recoverLocalDraft()
+void refreshDeployment()
 return pick
 }

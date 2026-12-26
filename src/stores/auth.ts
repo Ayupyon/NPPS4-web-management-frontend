@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { request, setUnauthorizedHandler } from '../api/client'
 import router from '../router'
+import { useOverlayStore } from './overlays'
 
 interface AuthState { authenticated: boolean; expires_at?: number }
 
@@ -38,6 +39,7 @@ export const useAuthStore = defineStore('auth', {
       await router.replace('/login')
     },
     clear() {
+      useOverlayStore().clear()
       this.authenticated = false
       this.expiresAt = null
     },

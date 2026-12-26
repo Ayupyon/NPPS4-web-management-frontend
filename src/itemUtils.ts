@@ -193,7 +193,7 @@ export interface ItemDetail extends ItemDocument {
   usage_stats: UsageStats
   can_restore: boolean
   overridden: boolean
-  base_commit_sha: string | null
+  revision: number
 }
 
 export interface IconSlotDef {

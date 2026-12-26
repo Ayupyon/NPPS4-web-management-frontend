@@ -65,7 +65,7 @@ function makeUnitDetail(card, overrides = {}) {
   }
 }
 
-test('members initial browse requests only catalog summary and unit 1 detail with zero GitHub or legacy fetches', async t => {
+test('members initial browse requests only catalog summary and unit 1 detail', async t => {
   const requests = []
   t.mock.method(globalThis, 'fetch', async url => {
     requests.push(String(url))
@@ -93,7 +93,7 @@ test('members initial browse requests only catalog summary and unit 1 detail wit
     '/api/v1/members/catalog?page_size=24&kind=1%2C2%2C3%2C5%2C4%2C6%2C7',
     '/api/v1/members/catalog/1',
   ])
-  assert.ok(!requests.some(u => u.includes('catalog-59.4.json') || u.includes('ganbaru') || u.includes('overrides') || u.includes('sync-status')))
+  assert.ok(!requests.some(u => u.includes('catalog-59.4.json') || u.includes('ganbaru') || u.includes('overrides')))
   assert.equal(index.options.kind.find(o => o.id === '1').count, 1599)
   assert.equal(index.byId.get(firstCard.id).id, firstCard.id)
   assert.deepEqual(pageSizes, [24, 48, 96])
@@ -202,8 +202,8 @@ test('events initial load fetches summaries only and loads details, templates, i
     requests.push([opts.method || 'GET', path])
     if (path === '/api/v1/events') {
       return Response.json({
-        base_commit_sha: null,
-        target: { repo: 'owner/static', branch: 'main', path: 'events/config.json' },
+        revision: 0,
+
         document: {
           schema_version: 1,
           base_client_version: '59.4',
@@ -230,20 +230,20 @@ test('events initial load fetches summaries only and loads details, templates, i
         },
         jpRewards: { '0-0': { num: 1, name: 'Test', start: '2013-05-03', pt: [[100, 0, 100]], rank: [[1, 100, 1, 1]] } },
         prizes: ['金币', '友情点', 'Loveca', '招募券', '贴纸'],
-        modules: {
-          events: { active_revision: '11111111aaaa', github_head_sha: '22222222bbbb', in_sync: false, pending_deployment: true },
-        },
-        write_configured: true,
+
       })
     }
+    if (path === '/api/v1/events/deployment') {
+      return Response.json({ revision: 0, applied_revision: 0, pending_apply: false, dirty_domains: [], entries: {}, installed: {} })
+    }
     if (path === `/api/v1/events/${eventId}`) {
-      return Response.json({ base_commit_sha: '22222222bbbb', target: null, document: storedEvent })
+      return Response.json({ revision: 2, document: storedEvent })
     }
     if (path.startsWith(`/api/v1/events/${eventId}/images`)) {
       return Response.json({ images: [pngBytes.toString('base64'), pngBytes.toString('base64')] })
     }
     if (path === '/api/v1/events/templates/jp-0-0') {
-      return Response.json({ base_commit_sha: '22222222bbbb', target: null, document: fullTemplate })
+      return Response.json({ revision: 2, document: fullTemplate })
     }
     if (path.startsWith('/api/v1/items?')) {
       return Response.json({ items: [], total: 0, page: 1, page_size: 96 })
@@ -267,7 +267,7 @@ test('events initial load fetches summaries only and loads details, templates, i
     }
     if (path === '/api/v1/songs/1') {
       return Response.json({
-        base_commit_sha: '22222222bbbb',
+        revision: 2,
         track: {
           live_track_id: 1,
           origin: 'official',
@@ -319,30 +319,6 @@ test('events initial load fetches summaries only and loads details, templates, i
           hard_delete_block_reason: null,
         },
       })
-    }
-    if (path === '/api/v1/assets/sync-status') {
-      return Response.json({
-        catalog_configured: true,
-        github_configured: true,
-        github_repo: 'owner/static',
-        github_branch: 'main',
-        active_revision: '11111111aaaa',
-        active_built_at: '2026-12-20T00:00:00Z',
-        active_track_count: 10,
-        github_head_sha: '22222222bbbb',
-        github_head_message: 'feat(units): update 132',
-        in_sync: false,
-        pending_deployment: true,
-        modules: {
-          units: { active_revision: '11111111aaaa', github_head_sha: '22222222bbbb', in_sync: false, pending_deployment: true },
-          events: { active_revision: '11111111aaaa', github_head_sha: '22222222bbbb', in_sync: false, pending_deployment: true },
-        },
-        latest_workflow: { status: 'completed', conclusion: 'success', html_url: null, updated_at: null, head_sha: '22222222bbbb' },
-        error: null,
-      })
-    }
-    if (path === '/api/v1/assets/sync-now' && opts.method === 'POST') {
-      return Response.json({ triggered: true, trigger_file: '/tmp/sync', triggered_at: '2026-12-20T00:01:00Z' })
     }
     throw new Error('Unexpected fetch: ' + path)
   })
@@ -426,11 +402,11 @@ test('events initial load fetches summaries only and loads details, templates, i
       (...args) => shownCalls.push(args),
     )
 
-    // After mount, still ONLY GET /api/v1/events was called!
-    assert.deepEqual(requests, [['GET', '/api/v1/events']])
+    // The publication state loads separately; event details remain lazy.
+    assert.deepEqual(requests, [['GET', '/api/v1/events'], ['GET', '/api/v1/events/deployment']])
     const homeHtml = createdDivs[0].innerHTML
     assert.match(homeHtml, /Winter Live · 2027-01-02 16:00/)
-    assert.match(homeHtml, /待部署 · GitHub 22222222 · 已安装 11111111/)
+    assert.match(homeHtml, /本地覆盖 · 版本 0/)
     assert.match(homeHtml, /\/api\/v1\/previews\/events\/definitions\/a{32}\/assets\/banner\.png\?variant=thumb/)
     assert.ok(!homeHtml.includes('ganbaru'))
 
@@ -455,12 +431,6 @@ test('events initial load fetches summaries only and loads details, templates, i
     assert.match(policyHtml, /value="1000"/)
     assert.doesNotMatch(policyHtml, /有未保存的修改/)
 
-    // 5. Sync status & sync trigger contract
-    const status = await songsApi.getSyncStatus()
-    assert.equal(status.modules.units.pending_deployment, true)
-    assert.equal(status.modules.events.pending_deployment, true)
-    const triggered = await songsApi.triggerSyncNow()
-    assert.equal(triggered.triggered, true)
   } finally {
     globalThis.document = origDoc
     globalThis.window = origWin
@@ -564,6 +534,61 @@ function makeVDomHost() {
   })
   return { createApp, createNode, textOf }
 }
+
+test('a reopened member draft retains its old revision until explicit review', async t => {
+  const card = fixture.cards.find(c => c.id === 50)
+  let revision = 5
+  const writes = []
+  t.mock.method(globalThis, 'fetch', async (url, opts = {}) => {
+    const path = String(url)
+    if (path === '/api/v1/members/catalog/1') return Response.json(makeUnitDetail(firstCard))
+    if (path === '/api/v1/members/catalog/50') return Response.json(makeUnitDetail(card))
+    if (path.startsWith('/api/v1/members/catalog?'))
+      return Response.json({ items: [card], total: 1, page: 1, page_size: 24, facets: {} })
+    if (path === '/api/v1/members/50/overrides') {
+      if (opts.method === 'PUT') {
+        const body = JSON.parse(opts.body); writes.push(body)
+        return Response.json({ revision: 7, document: { schema_version: 1, base_client_version: '59.4', overrides: { 50: body.document } } })
+      }
+      return Response.json({ revision, document: {}, original: { card }, original_peer_ids: [] })
+    }
+    throw Error('Unexpected fetch: ' + path)
+  })
+  const oldStorage = globalThis.localStorage, oldWindow = globalThis.window
+  const saved = new Map([[draftKey(50), JSON.stringify({ unitId: 50, changes: { 'skill.1.1': 68 } })],
+    [draftKey(50) + '.revision', '1']])
+  globalThis.localStorage = { getItem: k => saved.get(k) ?? null, setItem: (k, v) => saved.set(k, v), removeItem: k => saved.delete(k) }
+  globalThis.window = { addEventListener() {}, removeEventListener() {}, scrollTo() {}, confirm: () => true }
+  const { createApp, createNode, textOf } = makeVDomHost()
+  try {
+    const index = await loadIndex()
+    const router = createRouter({ history: createMemoryHistory(), routes: [
+      { path: '/members/:unitId(\\d+)/edit', name: 'member-edit', component: MemberEditorView },
+    ] })
+    await router.push('/members/50/edit'); await router.isReady()
+    const host = createNode('div')
+    const app = createApp(defineComponent({ setup: () => () => h(RouterView, null, {
+      default: ({ Component }) => Component ? h(Component, { index, language: 'zh-CN' }) : null,
+    }) }))
+    app.use(router); app.mount(host)
+    await new Promise(resolve => setTimeout(resolve, 30)); await nextTick()
+    assert.match(textOf(host), /本机草稿基准 1，当前版本 5/)
+    assert.equal(host.querySelector('#saveOverrides').props.disabled, true)
+    host.querySelector('[data-group="skill"]').props.onClick(); await nextTick()
+    assert.equal(String(host.querySelector('[id="skill.1.1"]').value), '68')
+    revision = 6
+    await host.querySelector('#refreshOverrides').props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 30)); await nextTick()
+    assert.equal(host.querySelector('#saveOverrides').props.disabled, undefined)
+    await host.querySelector('#saveOverrides').props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 20)); await nextTick()
+    await host.querySelector('#confirmOverride').props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 20))
+    assert.equal(writes[0].expected_revision, 6)
+    assert.equal(writes[0].document.changes['skill.1.1'], 68)
+    app.unmount()
+  } finally { globalThis.localStorage = oldStorage; globalThis.window = oldWindow }
+})
 
 test('P1 regression: deployed overrides never contaminate baseline growth or skill tables', async t => {
   const editedNico = {
@@ -719,16 +744,15 @@ test('P1 regression: event songs never fabricate IDs/flags and lazily resolve le
       const id = Number(match[1])
       const found = tracks.find(item => item.live_track_id === id)
       return Response.json({
-        base_commit_sha: '22222222bbbb',
+        revision: 2,
         track: { origin: 'official', enabled: true, archived: false, ...found },
         references: {},
       })
     }
     if (path === '/api/v1/events/' + 'b'.repeat(32)) {
       return Response.json({
-        base_commit_sha: '22222222bbbb',
-        target: null,
-        document: {
+        revision: 2,
+                document: {
           k: 1,
           team: 1,
           multi: false,
@@ -805,8 +829,8 @@ test('P1 regression: event songs never fabricate IDs/flags and lazily resolve le
   try {
     const eventId = 'b'.repeat(32)
     const snapshot = {
-      base_commit_sha: '22222222bbbb',
-      target: { repo: 'owner/static', branch: 'main', path: 'events/config.json' },
+      revision: 2,
+
       document: {
         schema_version: 1,
         base_client_version: '59.4',
@@ -815,7 +839,7 @@ test('P1 regression: event songs never fabricate IDs/flags and lazily resolve le
       },
       jpRewards: {},
       prizes: ['金币', '友情点', 'Loveca', '招募券', '贴纸'],
-      write_configured: true,
+
     }
     const memberService = {
       peopleCount: 286,
@@ -1048,16 +1072,14 @@ test('P1 regression: saved template rows hydrate when untouched and preserve in-
         deferTemplateFetch = false
         return await new Promise(resolve => {
           resolveTemplateFetch = () => resolve(Response.json({
-            base_commit_sha: '22222222bbbb',
-            target: null,
-            document: savedTemplateFull,
+            revision: 2,
+                        document: savedTemplateFull,
           }))
         })
       }
       return Response.json({
-        base_commit_sha: '22222222bbbb',
-        target: null,
-        document: savedTemplateFull,
+        revision: 2,
+                document: savedTemplateFull,
       })
     }
     if (path.startsWith('/api/v1/items?')) {
@@ -1113,8 +1135,8 @@ test('P1 regression: saved template rows hydrate when untouched and preserve in-
 
   try {
     const snapshot = {
-      base_commit_sha: '22222222bbbb',
-      target: { repo: 'owner/static', branch: 'main', path: 'events/config.json' },
+      revision: 2,
+
       document: {
         schema_version: 1,
         base_client_version: '59.4',
@@ -1123,8 +1145,7 @@ test('P1 regression: saved template rows hydrate when untouched and preserve in-
       },
       jpRewards: {},
       prizes: ['金币', '友情点', 'Loveca', '招募券', '贴纸'],
-      modules: {},
-      write_configured: true,
+
     }
     const memberService = {
       peopleCount: 286,
@@ -1219,8 +1240,8 @@ test('P1 regression: shared-skill sync discovers deployed peers from original_pe
       const body = JSON.parse(opts.body)
       putPayloads.push(body)
       return Response.json({
-        base_commit_sha: '22222222bbbb',
-        target: { repo: 'owner/static', branch: 'main', path: 'units/overrides/50/override.json' },
+        revision: 2,
+
         document: {
           schema_version: 1,
           base_client_version: '59.4',
@@ -1232,29 +1253,11 @@ test('P1 regression: shared-skill sync discovers deployed peers from original_pe
     if (overrideMatch) {
       const id = Number(overrideMatch[1])
       return Response.json({
-        base_commit_sha: '11111111aaaa',
-        target: { repo: 'owner/static', branch: 'main', path: `units/overrides/${id}/override.json` },
+        revision: 1,
+
         document: overridesByUnit[id] ?? {},
         original: { card: fixture.cards.find(c => c.id === id), native: { unit_id: id } },
         original_peer_ids: originalPeerIds,
-      })
-    }
-    if (path === '/api/v1/assets/sync-status') {
-      return Response.json({
-        catalog_configured: true,
-        github_configured: true,
-        github_repo: 'owner/static',
-        github_branch: 'main',
-        active_revision: '11111111aaaa',
-        active_built_at: null,
-        active_track_count: 0,
-        github_head_sha: '11111111aaaa',
-        github_head_message: null,
-        in_sync: true,
-        pending_deployment: false,
-        modules: { units: { active_revision: '11111111aaaa', github_head_sha: '11111111aaaa', in_sync: true, pending_deployment: false } },
-        latest_workflow: null,
-        error: null,
       })
     }
     throw new Error('Unexpected fetch: ' + path)
@@ -1324,7 +1327,7 @@ test('P1 regression: shared-skill sync discovers deployed peers from original_pe
     await new Promise(resolve => setTimeout(resolve, 25))
     await nextTick()
 
-    // Exact initial hydration pattern: 1x catalog/50, 1x 50/overrides, 1x catalog/{peer} for each peer != 50, 1x sync-status.
+    // Hydrate the member snapshot and original peers without loading the whole catalog.
     const initialGets = requests.filter(([m]) => m === 'GET').map(([, p]) => p)
     assert.equal(initialGets.filter(p => p === '/api/v1/members/50/overrides').length, 1)
     assert.equal(initialGets.filter(p => p === '/api/v1/members/catalog/50').length, 1)
@@ -1371,7 +1374,7 @@ test('P1 regression: shared-skill sync discovers deployed peers from original_pe
   }
 })
 
-test('P1 regression: shared-skill sync keeps all original peers during pending HEAD resets', async t => {
+test('P1 regression: shared-skill sync keeps original peers when staged overrides differ', async t => {
   const source50 = fixture.cards.find(c => c.id === 50)
   const peer52Baseline = fixture.cards.find(c => c.id === 52)
   const originalGroup = fixture.cards.filter(c => c.sid === 1 && c.rarity === 'R' && c.kind !== 3)
@@ -1426,8 +1429,8 @@ test('P1 regression: shared-skill sync keeps all original peers during pending H
       const body = JSON.parse(opts.body)
       putPayloads.push({ id, body })
       return Response.json({
-        base_commit_sha: '22222222bbbb',
-        target: { repo: 'owner/static', branch: 'main', path: `units/overrides/${id}/override.json` },
+        revision: 2,
+
         document: {
           schema_version: 1,
           base_client_version: '59.4',
@@ -1439,29 +1442,11 @@ test('P1 regression: shared-skill sync keeps all original peers during pending H
     if (overrideMatch) {
       const id = Number(overrideMatch[1])
       return Response.json({
-        base_commit_sha: '11111111aaaa',
-        target: { repo: 'owner/static', branch: 'main', path: `units/overrides/${id}/override.json` },
+        revision: 1,
+
         document: {},
         original: { card: fixture.cards.find(c => c.id === id), native: { unit_id: id } },
         original_peer_ids: originalPeerIds,
-      })
-    }
-    if (path === '/api/v1/assets/sync-status') {
-      return Response.json({
-        catalog_configured: true,
-        github_configured: true,
-        github_repo: 'owner/static',
-        github_branch: 'main',
-        active_revision: '11111111aaaa',
-        active_built_at: null,
-        active_track_count: 0,
-        github_head_sha: '11111111aaaa',
-        github_head_message: null,
-        in_sync: true,
-        pending_deployment: false,
-        modules: { units: { active_revision: '11111111aaaa', github_head_sha: '11111111aaaa', in_sync: true, pending_deployment: false } },
-        latest_workflow: null,
-        error: null,
       })
     }
     throw new Error('Unexpected fetch: ' + path)
@@ -1478,7 +1463,7 @@ test('P1 regression: shared-skill sync keeps all original peers during pending H
   globalThis.window = { addEventListener() {}, removeEventListener() {}, scrollTo() {}, confirm: () => true }
   const { createApp, createNode } = makeVDomHost()
   try {
-    // 1. Open peer 50 while unit 52 has deployed override + pending HEAD reset.
+    // 1. Open peer 50 while unit 52 has an applied override and a staged reset.
     const index50 = await loadIndex()
     requests.length = 0
     const router = createRouter({
@@ -1530,7 +1515,7 @@ test('P1 regression: shared-skill sync keeps all original peers during pending H
     assert.equal(putPayloads[0].id, 50)
     assert.deepEqual(putPayloads[0].body.sync_unit_ids.slice().sort((a, b) => a - b), originalPeerIds)
 
-    // 2. Open unit 52 directly (deployed sid=90001, HEAD reset, baseline sid=1).
+    // 2. Open unit 52 directly (applied sid=90001, staged reset, baseline sid=1).
     const index52 = await loadIndex()
     requests.length = 0
     const router52 = createRouter({
@@ -1589,10 +1574,10 @@ test('P1 regression: shared-skill sync keeps all original peers during pending H
   }
 })
 
-test('Stage 6 regression: original_peer_ids=[] ignores cached catalog peers and updates dynamically on HEAD refresh', async t => {
+test('Stage 6 regression: original_peer_ids=[] ignores cached catalog peers and updates on version refresh', async t => {
   const source50 = fixture.cards.find(c => c.id === 50)
   const peer52 = fixture.cards.find(c => c.id === 52)
-  let headSha = 'base1111aaaa'
+  let currentRevision = 1
   let currentPeerIds = []
   const putPayloads = []
 
@@ -1614,36 +1599,18 @@ test('Stage 6 regression: original_peer_ids=[] ignores cached catalog peers and 
       const body = JSON.parse(opts.body)
       putPayloads.push(body)
       return Response.json({
-        base_commit_sha: 'next2222bbbb',
-        target: { repo: 'owner/static', branch: 'main', path: 'units/overrides/50/override.json' },
+        revision: 2,
+
         document: { schema_version: 1, base_client_version: '59.4', overrides: { 50: body.document } },
       })
     }
     if (path === '/api/v1/members/50/overrides') {
       return Response.json({
-        base_commit_sha: headSha,
-        target: { repo: 'owner/static', branch: 'main', path: 'units/overrides/50/override.json' },
+        revision: currentRevision,
+
         document: {},
         original: { card: source50, native: { unit_id: 50 } },
         original_peer_ids: currentPeerIds,
-      })
-    }
-    if (path === '/api/v1/assets/sync-status') {
-      return Response.json({
-        catalog_configured: true,
-        github_configured: true,
-        github_repo: 'owner/static',
-        github_branch: 'main',
-        active_revision: headSha,
-        active_built_at: null,
-        active_track_count: 0,
-        github_head_sha: headSha,
-        github_head_message: null,
-        in_sync: true,
-        pending_deployment: false,
-        modules: { units: { active_revision: headSha, github_head_sha: headSha, in_sync: true, pending_deployment: false } },
-        latest_workflow: null,
-        error: null,
       })
     }
     throw new Error('Unexpected fetch: ' + path)
@@ -1687,8 +1654,8 @@ test('Stage 6 regression: original_peer_ids=[] ignores cached catalog peers and 
     await nextTick()
     assert.equal(host.querySelector('#syncSkills'), null)
 
-    // 2. Refreshing after HEAD moves to a [50, 52] group loads peer 52 and enables sync; moving back to [] clears sync.
-    headSha = 'mid3333cccc'
+    // 2. Refreshing with a [50, 52] group loads peer 52; moving back to [] clears sync.
+    currentRevision = 3
     currentPeerIds = [50, 52]
     await host.querySelector('#refreshOverrides').props.onClick()
     await new Promise(resolve => setTimeout(resolve, 25))
@@ -1700,7 +1667,7 @@ test('Stage 6 regression: original_peer_ids=[] ignores cached catalog peers and 
     else syncRadio.props.onChange({ target: { checked: true, value: true } })
     await nextTick()
 
-    headSha = 'final4444dddd'
+    currentRevision = 4
     currentPeerIds = []
     await host.querySelector('#refreshOverrides').props.onClick()
     await new Promise(resolve => setTimeout(resolve, 25))
@@ -1719,7 +1686,7 @@ test('Stage 6 regression: original_peer_ids=[] ignores cached catalog peers and 
     await new Promise(resolve => setTimeout(resolve, 25))
 
     assert.equal(putPayloads.length, 1)
-    assert.equal(putPayloads[0].base_commit_sha, 'final4444dddd')
+    assert.equal(putPayloads[0].expected_revision, 4)
     assert.deepEqual(putPayloads[0].sync_unit_ids, [])
     app.unmount()
   } finally {
@@ -1728,7 +1695,7 @@ test('Stage 6 regression: original_peer_ids=[] ignores cached catalog peers and 
   }
 })
 
-test('Stage 6 regression: read-only snapshots sync local drafts for original_peer_ids while 502/3989 fail closed', async t => {
+test('Stage 6 regression: revision zero supports local drafts for original_peer_ids while 502/3989 fail closed', async t => {
   const source50 = fixture.cards.find(c => c.id === 50)
   const peer52 = fixture.cards.find(c => c.id === 52)
   let overrideStatus = 200
@@ -1748,29 +1715,10 @@ test('Stage 6 regression: read-only snapshots sync local drafts for original_pee
         return new Response(JSON.stringify({ detail: 'Invalid original skill in member editor rules' }), { status: overrideStatus })
       }
       return Response.json({
-        base_commit_sha: null,
-        target: null,
-        document: {},
+        revision: 0,
+                document: {},
         original: { card: source50, native: { unit_id: 50 } },
         original_peer_ids: [50, 52],
-      })
-    }
-    if (path === '/api/v1/assets/sync-status') {
-      return Response.json({
-        catalog_configured: true,
-        github_configured: false,
-        github_repo: null,
-        github_branch: null,
-        active_revision: null,
-        active_built_at: null,
-        active_track_count: 0,
-        github_head_sha: null,
-        github_head_message: null,
-        in_sync: true,
-        pending_deployment: false,
-        modules: {},
-        latest_workflow: null,
-        error: null,
       })
     }
     throw new Error('Unexpected fetch: ' + path)
@@ -1809,7 +1757,7 @@ test('Stage 6 regression: read-only snapshots sync local drafts for original_pee
     await new Promise(resolve => setTimeout(resolve, 25))
     await nextTick()
 
-    assert.ok(textOf(host).includes('服务端未配置静态仓库'))
+    assert.ok(textOf(host).includes('0'))
     assert.equal(host.querySelector('#saveOverrides').props.disabled, true)
 
     host.querySelector('[data-group="skill"]').props.onClick()
@@ -1936,6 +1884,7 @@ test('P1 regression: custom card in catalog routes to custom-edit, opens CustomM
     changes: { rate: baseUr.rate, ...(baseUr.extra[0] ? { 'extra.0': baseUr.extra[0][2] } : {}) },
   }
   const putCustomPayloads = []
+  const deleteCustomRequests = []
 
   t.mock.method(globalThis, 'fetch', async (url, opts = {}) => {
     const path = String(url)
@@ -1959,8 +1908,8 @@ test('P1 regression: custom card in catalog routes to custom-edit, opens CustomM
     }
     if (path === `/api/v1/members/custom/${customId}` && (!opts.method || opts.method === 'GET')) {
       return Response.json({
-        base_commit_sha: '11111111aaaa',
-        target: { repo: 'owner/static', branch: 'main', path: `units/custom/${customId}/unit.json` },
+        revision: 1,
+
         document: savedCustomMember,
       })
     }
@@ -1969,35 +1918,17 @@ test('P1 regression: custom card in catalog routes to custom-edit, opens CustomM
       putCustomPayloads.push(body)
       return Response.json({
         id: customId,
-        base_commit_sha: '22222222bbbb',
-        target: { repo: 'owner/static', branch: 'main', path: `units/custom/${customId}/unit.json` },
-        document: {
-          schema_version: 1,
-          base_client_version: '59.4',
-          members: { [customId]: body.document },
-        },
+        revision: 2,
+
+        document: body.document,
       })
+    }
+    if (path === `/api/v1/members/custom/${customId}?expected_revision=2` && opts.method === 'DELETE') {
+      deleteCustomRequests.push(path)
+      return Response.json({ revision: 3, id: customId, deleted: true })
     }
     if (path.startsWith(`/api/v1/members/${customId}/overrides`)) {
       throw new Error('Custom card must not open official override editor: ' + path)
-    }
-    if (path === '/api/v1/assets/sync-status') {
-      return Response.json({
-        catalog_configured: true,
-        github_configured: true,
-        github_repo: 'owner/static',
-        github_branch: 'main',
-        active_revision: '11111111aaaa',
-        active_built_at: null,
-        active_track_count: 0,
-        github_head_sha: '11111111aaaa',
-        github_head_message: null,
-        in_sync: true,
-        pending_deployment: false,
-        modules: { units: { active_revision: '11111111aaaa', github_head_sha: '11111111aaaa', in_sync: true, pending_deployment: false } },
-        latest_workflow: null,
-        error: null,
-      })
     }
     throw new Error('Unexpected fetch: ' + path)
   })
@@ -2014,7 +1945,7 @@ test('P1 regression: custom card in catalog routes to custom-edit, opens CustomM
     removeItem: k => localMap.delete(k),
   }
   globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
-  globalThis.window = { addEventListener() {}, removeEventListener() {}, scrollTo() {}, confirm: () => true }
+  globalThis.window = { addEventListener() {}, removeEventListener() {}, scrollTo() {}, confirm: () => true, alert() {} }
   globalThis.document = { querySelector: () => null, addEventListener() {}, removeEventListener() {} }
   globalThis.indexedDB = { open() { return { set onerror(fn) { fn() } } } }
 
@@ -2078,9 +2009,13 @@ test('P1 regression: custom card in catalog routes to custom-edit, opens CustomM
     await new Promise(resolve => setTimeout(resolve, 30))
 
     assert.equal(putCustomPayloads.length, 1)
-    assert.equal(putCustomPayloads[0].base_commit_sha, '11111111aaaa')
+    assert.equal(putCustomPayloads[0].expected_revision, 1)
     assert.equal(putCustomPayloads[0].document.title, '更新称号')
     assert.equal(putCustomPayloads[0].document.name, '原创星')
+    await host.querySelector('#deleteCustom').props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 30)); await nextTick()
+    assert.equal(deleteCustomRequests.length, 1)
+    assert.equal(router.currentRoute.value.name, 'members')
     app.unmount()
   } finally {
     globalThis.localStorage = origStorage
@@ -2389,24 +2324,6 @@ test('P2 regression: detail loading preserves and merges custom previews into ev
     if (path.startsWith('/api/v1/songs?')) {
       return Response.json({ items: [], total: 0, page: 1, page_size: 100 })
     }
-    if (path === '/api/v1/assets/sync-status') {
-      return Response.json({
-        catalog_configured: true,
-        github_configured: true,
-        github_repo: 'owner/static',
-        github_branch: 'main',
-        active_revision: '22222222bbbb',
-        active_built_at: null,
-        active_track_count: 0,
-        github_head_sha: '22222222bbbb',
-        github_head_message: null,
-        in_sync: true,
-        pending_deployment: false,
-        modules: { events: { active_revision: '22222222bbbb', github_head_sha: '22222222bbbb', in_sync: true, pending_deployment: false } },
-        latest_workflow: null,
-        error: null,
-      })
-    }
     throw new Error('Unexpected fetch: ' + path)
   })
 
@@ -2516,8 +2433,8 @@ test('P2 regression: detail loading preserves and merges custom previews into ev
     const editorPick = mountEditor(
       root,
       {
-        base_commit_sha: '22222222bbbb',
-        target: { repo: 'owner/static', branch: 'main', path: 'events/config.json' },
+        revision: 2,
+
         document: {
           schema_version: 1,
           base_client_version: '59.4',
@@ -2528,8 +2445,7 @@ test('P2 regression: detail loading preserves and merges custom previews into ev
         },
         jpRewards: { '0-0': { num: 1, name: 'Test', start: '2013-05-03', pt: [[100, 0, 100]], rank: [[1, 100, 1, 1]] } },
         prizes: ['金币', '友情点', 'Loveca', '招募券', '贴纸'],
-        modules: {},
-        write_configured: true,
+
       },
       {
         peopleCount: 286,

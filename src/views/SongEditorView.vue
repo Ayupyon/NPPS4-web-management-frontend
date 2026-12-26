@@ -23,7 +23,7 @@ import {
 } from '../api/songs'
 import { randomChartError } from '../randomChart'
 import AppLayout from '../components/AppLayout.vue'
-import AssetsSyncBar from '../components/AssetsSyncBar.vue'
+import { getOverlayStatus, requireRevision } from '../api/overlays'
 import SettingPanel from '../components/SettingPanel.vue'
 import {
   blankSetting,
@@ -58,7 +58,7 @@ const loadError = ref('')
 const draft = ref<EditTrack | null>(null)
 const baselineMap = shallowRef<Map<string, string>>(new Map())
 const baselineLabels = new Map<string, string>()
-const baseSha = ref<string | null>(null)
+const editRevision = ref<number | null>(null)
 /** Official/baseline asset paths captured at load time, used by "还原官方". */
 const baselineAssets = { sound: null as string | null, title: null as string | null }
 const initialSettings = new Map<string, { difficulty: number; empty: boolean }>()
@@ -71,13 +71,11 @@ const assetDeletes = reactive(new Set<string>())
 const chartDeletes = reactive(new Set<string>())
 const activeUid = ref('')
 const customTrackId = ref<number | null>(null)
-const commitMessage = ref('')
 const assetError = ref('')
 const saving = ref(false)
 const saveProblems = ref<string[]>([])
-const saveError = ref<{ message: string; lines: string[]; status: number } | null>(null)
+const saveError = ref<{ message: string; lines: string[]; status: number; stale?: boolean } | null>(null)
 const saved = ref<{ text: string; warnings: string[] } | null>(null)
-const syncBar = ref<InstanceType<typeof AssetsSyncBar> | null>(null)
 let forceLeave = false
 let loadSeq = 0
 
@@ -98,7 +96,6 @@ function resetTransient() {
   assetError.value = ''
   saveError.value = null
   saveProblems.value = []
-  commitMessage.value = ''
   customTrackId.value = null
 }
 
@@ -119,14 +116,15 @@ async function load() {
       s.entries.push(defaultEntry('normal', null, templates.value))
       t.settings.push(s)
       draft.value = t
-      baseSha.value = null
+      editRevision.value = requireRevision((await getOverlayStatus()).revision)
+      if (my !== loadSeq) return
       references.value = null
     } else {
       const [detail, tpls] = await Promise.all([getSongDetail(trackIdParam.value), tplPromise])
       if (my !== loadSeq) return
       templates.value = tpls
       draft.value = toEditTrack(detail.track)
-      baseSha.value = detail.base_commit_sha
+      editRevision.value = requireRevision(detail.revision)
       references.value = detail.references
     }
     for (const s of draft.value.settings) uis[s._uid] = newSettingUi()
@@ -727,10 +725,7 @@ async function save() {
     }
     const chart_deletes = [...chartDeletes].filter((n) => !(n in chart_uploads))
     const body: SongSaveRequest = {
-      base_commit_sha: baseSha.value,
-      commit_message:
-        commitMessage.value.trim() ||
-        (isNew.value ? `feat(songs): add custom track ${track.name}` : `feat(songs): update track ${trackIdParam.value}`),
+      expected_revision: requireRevision(editRevision.value),
       track,
       chart_uploads,
       chart_deletes,
@@ -738,15 +733,14 @@ async function save() {
       asset_deletes: [...asset_deletes],
     }
     const r = isNew.value ? await createSong(body) : await updateSong(trackIdParam.value as number, body)
-    saved.value = { text: `已提交到 GitHub（${r.commit_sha.slice(0, 8)}）。构建完成后点击顶部「立即同步到服务器」即可生效。`, warnings: r.warnings ?? [] }
-    syncBar.value?.notifyChanged()
+    saved.value = { text: `已保存为待应用变更（版本 ${r.revision}），请在顶部应用。`, warnings: r.warnings ?? [] }
     forceLeave = true
     if (isNew.value) await router.replace(`/songs/${r.live_track_id}`)
     else await load()
     forceLeave = false
     window.scrollTo({ top: 0, behavior: 'smooth' })
   } catch (e) {
-    saveError.value = describeError(e, '保存失败')
+    saveError.value = describeError(e, '保存失败', editRevision.value)
   } finally {
     saving.value = false
     forceLeave = false
@@ -761,13 +755,12 @@ function goBack() {
   void router.push('/songs')
 }
 function scrollToSync() {
-  document.getElementById('assets-sync-bar')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  document.getElementById('overlay-bar')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 </script>
 
 <template>
   <AppLayout container-class="is-max-widescreen">
-    <AssetsSyncBar ref="syncBar" />
 
     <div class="is-flex is-align-items-center mb-3" style="gap: 0.75rem">
       <button class="button is-small is-light" @click="goBack">← 返回歌曲列表</button>
@@ -777,7 +770,7 @@ function scrollToSync() {
 
     <div v-if="saved" class="notification is-success is-light py-2">
       <button class="delete" @click="saved = null"></button>
-      ✅ {{ saved.text }} <a href="#assets-sync-bar" @click.prevent="scrollToSync">查看同步状态 ↑</a>
+      ✅ {{ saved.text }} <a href="#overlay-bar" @click.prevent="scrollToSync">查看覆盖状态 ↑</a>
       <ul v-if="saved.warnings.length" class="is-size-7 mt-1" style="color: #b7791f"><li v-for="(w, i) in saved.warnings" :key="i">⚠ {{ w }}</li></ul>
     </div>
 
@@ -937,8 +930,8 @@ function scrollToSync() {
         </div>
         <div v-if="saveError" class="notification is-danger is-light py-2 mb-2">
           <strong>{{ saveError.message }}</strong>
-          <template v-if="saveError.status === 409">
-            <p class="is-size-7">GitHub 上的曲库在你加载后已被修改（或 ID 冲突）。请重新载入最新版本后再编辑。</p>
+          <template v-if="saveError.stale">
+            <p class="is-size-7">覆盖版本已变化。输入仍保留，请核对后重新载入。</p>
             <button class="button is-small is-danger mt-1" @click="discardAndReload">重新载入最新版本（丢弃本地修改）</button>
           </template>
           <ul v-if="saveError.lines.length" class="is-size-7"><li v-for="(l, i) in saveError.lines" :key="i">• {{ l }}</li></ul>
@@ -951,9 +944,8 @@ function scrollToSync() {
               <li v-if="changes.length > 40">… 另有 {{ changes.length - 40 }} 处</li>
             </ul>
           </details>
-          <input v-model="commitMessage" class="input is-small" style="flex: 1; min-width: 220px; max-width: 460px" placeholder="提交说明（可选）" />
           <button class="button is-small is-light" :disabled="saving" @click="discardAndReload">放弃修改</button>
-          <button class="button is-primary" :class="{ 'is-loading': saving }" :disabled="saving || (!isNew && !dirty)" @click="save">保存并发布</button>
+          <button class="button is-primary" :class="{ 'is-loading': saving }" :disabled="saving || (!isNew && !dirty)" @click="save">保存待应用变更</button>
         </div>
       </div>
     </template>

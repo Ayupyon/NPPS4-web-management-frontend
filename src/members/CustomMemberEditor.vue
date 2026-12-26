@@ -2,7 +2,6 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { artwork } from '../api/customMembers'
 import { memberDestination } from '../api/members'
-import PendingDeployment from '../components/PendingDeployment.vue'
 import { cardLevelCap, colors, kindOrder, kinds, rarities, statsAt, type Card } from './catalog'
 import { activeSlot, customCard, defaults, growthBase, imagePrefix, keepAwakenedArt, kindProfile, newMember, planPreset, type Slot } from './custom'
 import { centered, type Frame } from './customCrop'
@@ -30,7 +29,7 @@ const t = (s: string) => props.l.t(s)
 const leaderOption = (text: string) => text.replace('{{effect_value}}', 'X')
 const tr: MemberText['tr'] = (...args) => props.l.tr(...args)
 const { form, edits, repository, allRepository, saved, ready, busy, dirty, draft, changed, message, error, offline,
-  remoteError, conflict, source, refresh, loadAllCustom, saveDraft, reset, publish, library, keepLocal } = useCustomSession(props, data)
+  remoteError, conflict, source, refresh, loadAllCustom, saveDraft, reset, publish, library, keepLocal, remove } = useCustomSession(props, data)
 const group = ref<'profile' | Group>('profile')
 const tabs = computed(() => [
   { id:'profile', label:tr('资料与卡面','基本情報・画像','Profile & art') },
@@ -260,24 +259,24 @@ async function submit() {
 <template>
   <div class="line actions mb-3">
     <span class="tag is-light">{{ identity ? '#' + identity : tr('新建','新規','New') }}</span>
-    <span class="muted" v-if="repository">static-resources · {{ repository.base_commit_sha.slice(0,8) }}</span>
+    <span class="muted" v-if="repository">本地覆盖 · 版本 {{ repository.revision }}</span>
     <span v-else-if="offline" class="muted">{{tr('离线预览 · 仅本机草稿','オフライン · 下書きのみ','Offline · local drafts only')}}</span>
+    <button v-if="identity" id="deleteCustom" class="button is-small is-danger is-light" :disabled="busy || conflict" @click="remove">删除社员</button>
     <router-link v-if="identity" to="/members/custom/new" class="button is-small is-light">＋ {{tr('新建','新規','New')}}</router-link>
     <button v-if="!offline" class="button is-small is-light ml-auto" :disabled="busy" @click="openCustomPicker">
       {{tr('已创建的社员','作成済み','My members')}}{{allRepository ? ' · ' + customList.length : ''}}
     </button>
     <button v-if="!offline" class="button is-small is-light" :disabled="busy" @click="refresh()">{{tr('刷新版本','更新','Refresh')}}</button>
   </div>
-  <PendingDeployment v-if="!offline" class="mb-3" module="units" :draft="draft || dirty" :committed="repository?.base_commit_sha" />
   <p v-if="remoteError" class="notification is-warning is-light">
-    {{tr('暂时无法读取自定义社员仓库。','読み込みに失敗しました。','Could not load custom members.')}} {{remoteError}}
+    {{tr('暂时无法读取自定义社员配置。','読み込みに失敗しました。','Could not load custom members.')}} {{remoteError}}
   </p>
   <div v-if="conflict" class="notification is-warning is-light" role="alert">
-    <p>{{tr('仓库版本已变更。请保存草稿并刷新版本，重置将放弃本机修改。','保存先が更新されました。下書きに保存して更新してください。','Version changed. Save a draft and refresh. Reset discards your edits.')}}</p>
-    <div v-if="saved" class="line actions mt-2">
-      <b>{{tr('仓库版本','保存済み','Remote')}} · {{saved.name}} · {{saved.title}} · {{saved.rarity}} · {{saved.color}} · {{t('技能')}} ID {{saved.sid}}</b>
+    <p>{{tr('覆盖版本已变更。请保存草稿并刷新版本，重置将放弃本机修改。','保存先が更新されました。下書きに保存して更新してください。','Version changed. Save a draft and refresh. Reset discards your edits.')}}</p>
+    <div v-if="repository" class="line actions mt-2">
+      <b v-if="saved">已保存 · {{saved.name}} · {{saved.title}} · {{saved.rarity}} · {{saved.color}} · {{t('技能')}} ID {{saved.sid}}</b>
       <button class="button is-small" :disabled="busy" @click="keepLocal">{{tr('保留当前编辑','入力を維持','Keep my edits')}}</button>
-      <button class="button is-small" :disabled="busy" @click="reset">{{tr('载入仓库版本','保存済みを開く','Use remote')}}</button>
+      <button class="button is-small" :disabled="busy" @click="reset">{{tr('载入已保存版本','保存済みを開く','Use remote')}}</button>
     </div>
   </div>
   <progress v-if="!ready && busy" class="progress is-primary is-small" />
@@ -509,7 +508,7 @@ async function submit() {
     <p v-else-if="!customList.length" class="muted">{{tr('还没有已提交的自定义社员。','まだ部員がいません。','No custom members yet.')}}</p>
     <router-link v-for="[key,c] in customList" :key="key" class="line saved-member"
       :to="'/members/custom/'+key+'/edit'" @click="picker?.close()">
-      <CustomPortrait :src="artwork(+key,'main',(allRepository||repository)!.base_commit_sha,c.frames?.main?.mode==='crop')" :color="c.color" :rarity="c.rarity"
+      <CustomPortrait :src="artwork(+key,'main',c.frames?.main?.mode==='crop')" :color="c.color" :rarity="c.rarity"
         :awake="c.awakenedOnly" :label="c.name" />
       <span class="cut"><b>{{c.name}}</b> {{c.title}}<br><span class="muted">#{{key}} · {{t(kinds[c.kind ?? 1])}} · {{c.rarity}} · {{c.color}}</span></span>
       <span class="ml-auto">›</span>
@@ -531,10 +530,10 @@ async function submit() {
     <p>{{t('卡片技能')}} · {{previewText.skill(unit) || t('无技能')}} · {{typeLabel(unit,l)}}</p>
     <p>{{t('主唱技能')}} · {{l.leader(preview.card)}}</p>
     <div class="muted my-3">
-      <b class="member-destination">{{memberDestination(repository, identity ? 'units/custom/' + identity + '/unit.json' : 'units/custom.json')}}</b>
-      <p>{{tr('配置和图片将一起提交，游戏数据库保持不变。公开仓库中的原图和裁切图对所有人可见。',
-        '設定と画像をまとめて保存します。ゲームデータは変更されません。公開リポジトリでは元画像と切り抜き画像も公開されます。',
-        'Commit settings and artwork together. Game data stays unchanged. In a public repository, anyone can view the originals and crops.')}}</p>
+      <b class="member-destination">{{memberDestination(repository)}}</b>
+      <p>{{tr('配置和图片将保存在本地覆盖中，应用后生效；玩家数据库保持不变。',
+        '設定と画像を保存し、変更を適用してください。',
+        'Save settings and artwork together, then apply the changes.')}}</p>
     </div>
     <div class="line">
       <button class="button is-light ml-auto" :disabled="busy" @click="review?.close()">{{t('取消')}}</button>
