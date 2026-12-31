@@ -98,4 +98,4 @@ jobs:
           cmp release-files/SHA256SUMS "$RUNNER_TEMP/release-check/SHA256SUMS"
           python .github/scripts/web_bundle.py verify --directory "$RUNNER_TEMP/release-check" --revision "$revision"
           python .github/scripts/release_guard.py draft
-          gh release edit "$GITHUB_REF_NAME" --verify-tag --draft=false --latest=false
+          gh release edit "$GITHUB_REF_NAME" --verify-tag --draft=false --latest=true

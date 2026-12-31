@@ -202,7 +202,9 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("release_guard.py publish", publish)
         self.assertIn("release_guard.py draft", publish)
         self.assertIn("--verify-tag", publish)
-        self.assertIn("--latest=false", publish)
+        self.assertIn("--draft --verify-tag --latest=false", publish)
+        self.assertIn("--verify-tag --draft=false --latest=true", publish)
+        self.assertNotIn("--draft=false --latest=false", publish)
         self.assertNotIn("--clobber", text)
         self.assertNotIn("latest-main", text)
 
